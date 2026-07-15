@@ -16,6 +16,8 @@ let package = Package(
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),
-        .testTarget(name: "RecorderCoreTests", dependencies: ["RecorderCore"]),
+        // Dependency-free test runner (Command Line Tools has no XCTest/swift-testing).
+        // Run with: swift run RecorderTests
+        .executableTarget(name: "RecorderTests", dependencies: ["RecorderCore"]),
     ]
 )
