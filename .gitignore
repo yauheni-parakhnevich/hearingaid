@@ -1,0 +1,5 @@
+.build/
+*.wav
+*.m4a
+Recordings/
+.DS_Store
