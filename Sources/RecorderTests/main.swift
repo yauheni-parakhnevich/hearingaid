@@ -5,4 +5,6 @@ import RecorderCore
 
 configTests()
 whisperOutputTests()
+clockTests()
+transcriptMergerTests()
 finishTests()
