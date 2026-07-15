@@ -4,4 +4,5 @@ import RecorderCore
 // Suites are defined in sibling files (e.g. ConfigTests.swift).
 
 configTests()
+whisperOutputTests()
 finishTests()
