@@ -49,7 +49,7 @@ struct Spike: ParsableCommand {
         // When launched via LaunchServices (`open`), stdout is detached. Redirect
         // both stdout and stderr to a log file so results are observable.
         let logPath = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("recorder-spike.log").path
+            .appendingPathComponent("hearingaid-spike.log").path
         freopen(logPath, "w", stdout)
         dup2(fileno(stdout), fileno(stderr))
         setvbuf(stdout, nil, _IONBF, 0)
@@ -89,8 +89,8 @@ struct Spike: ParsableCommand {
         print("CreateProcessTap status=\(status) tapID=\(tapID)")
 
         var aggDict: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "recorder-spike-agg",
-            kAudioAggregateDeviceUIDKey: "com.recorder.spike.agg",
+            kAudioAggregateDeviceNameKey: "hearingaid-spike-agg",
+            kAudioAggregateDeviceUIDKey: "com.hearingaid.spike.agg",
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
             kAudioAggregateDeviceTapAutoStartKey: true,

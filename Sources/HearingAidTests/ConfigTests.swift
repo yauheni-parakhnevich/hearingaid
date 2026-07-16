@@ -1,5 +1,5 @@
 import Foundation
-import RecorderCore
+import HearingAidCore
 
 func configTests() {
     suite("Config") {

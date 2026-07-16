@@ -2,17 +2,17 @@
 import PackageDescription
 
 let package = Package(
-    name: "recorder",
+    name: "hearingaid",
     platforms: [.macOS("14.4")],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.5.0"),
     ],
     targets: [
-        .target(name: "RecorderCore"),
+        .target(name: "HearingAidCore"),
         .executableTarget(
-            name: "recorder",
+            name: "hearingaid",
             dependencies: [
-                "RecorderCore",
+                "HearingAidCore",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ],
             // Embedded manually via the -sectcreate linker flag below; exclude it
@@ -22,11 +22,11 @@ let package = Package(
                 .unsafeFlags(["-Xlinker", "-sectcreate",
                               "-Xlinker", "__TEXT",
                               "-Xlinker", "__info_plist",
-                              "-Xlinker", "Sources/recorder/Info.plist"])
+                              "-Xlinker", "Sources/hearingaid/Info.plist"])
             ]
         ),
         // Dependency-free test runner (Command Line Tools has no XCTest/swift-testing).
-        // Run with: swift run RecorderTests
-        .executableTarget(name: "RecorderTests", dependencies: ["RecorderCore"]),
+        // Run with: swift run HearingAidTests
+        .executableTarget(name: "HearingAidTests", dependencies: ["HearingAidCore"]),
     ]
 )

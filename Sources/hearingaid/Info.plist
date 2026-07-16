@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
     <key>NSMicrophoneUsageDescription</key>
-    <string>recorder captures your microphone for meeting transcription.</string>
+    <string>hearingaid captures your microphone for meeting transcription.</string>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>recorder captures system audio for meeting transcription.</string>
+    <string>hearingaid captures system audio for meeting transcription.</string>
 </dict>
 </plist>

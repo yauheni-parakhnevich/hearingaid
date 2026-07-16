@@ -1,4 +1,4 @@
-import RecorderCore
+import HearingAidCore
 
 func clockTests() {
     suite("Clock") {

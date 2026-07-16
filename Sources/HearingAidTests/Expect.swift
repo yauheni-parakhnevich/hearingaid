@@ -2,7 +2,7 @@ import Foundation
 
 // Minimal dependency-free assertion harness.
 // Command Line Tools ships neither XCTest nor swift-testing, so tests are a
-// plain executable target run with `swift run RecorderTests`.
+// plain executable target run with `swift run HearingAidTests`.
 
 // Single-threaded test runner: the harness never runs suites concurrently,
 // so unsynchronized counters are safe.

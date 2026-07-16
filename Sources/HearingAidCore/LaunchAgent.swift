@@ -1,7 +1,7 @@
 import Foundation
 
 public enum LaunchAgent {
-    public static let label = "com.recorder.daemon"
+    public static let label = "com.hearingaid.daemon"
 
     public static var plistURL: URL {
         FileManager.default.homeDirectoryForCurrentUser

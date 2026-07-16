@@ -1,10 +1,10 @@
 import ArgumentParser
-import RecorderCore
+import HearingAidCore
 
 @main
-struct Recorder: ParsableCommand {
+struct HearingAid: ParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "recorder",
+        commandName: "hearingaid",
         abstract: "Headless meeting recorder + transcriber.",
         subcommands: [Start.self, Stop.self, Status.self, Install.self, Uninstall.self, Daemon.self, Spike.self]
     )
