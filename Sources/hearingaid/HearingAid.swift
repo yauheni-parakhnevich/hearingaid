@@ -7,7 +7,7 @@ struct HearingAid: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "hearingaid",
         abstract: "Headless meeting recorder + transcriber.",
-        subcommands: [Start.self, Stop.self, Status.self, Install.self, Uninstall.self, Daemon.self, Spike.self]
+        subcommands: [Start.self, Stop.self, Status.self, Install.self, Uninstall.self, Daemon.self]
     )
 }
 
@@ -115,8 +115,44 @@ struct Status: ParsableCommand {
     func run() throws { try clientSend(.status) }
 }
 struct Install: ParsableCommand {
-    func run() throws { print("install: not yet implemented") }
+    func run() throws {
+        // Resolve THIS binary's absolute path (expected to be the .app inner binary).
+        let exe = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]))
+            .resolvingSymlinksInPath().path
+        if !exe.contains(".app/Contents/MacOS/") {
+            FileHandle.standardError.write(Data((
+                "warning: not running from a .app bundle — system-audio capture will be silent.\n" +
+                "Build the bundle (scripts/make-app.sh) and run install from dist/hearingaid.app/Contents/MacOS/hearingaid\n"
+            ).utf8))
+        }
+        let plist = LaunchAgent.plist(programPath: exe)
+        try FileManager.default.createDirectory(
+            at: LaunchAgent.plistURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try plist.write(to: LaunchAgent.plistURL, atomically: true, encoding: .utf8)
+
+        let uid = getuid()
+        _ = try? shell("/bin/launchctl", ["bootout", "gui/\(uid)", LaunchAgent.plistURL.path])
+        try shell("/bin/launchctl", ["bootstrap", "gui/\(uid)", LaunchAgent.plistURL.path])
+        print("installed launchd agent: \(LaunchAgent.label)")
+        print("daemon binary: \(exe)")
+        print("control it with:  \(exe) start | stop | status")
+    }
 }
+
 struct Uninstall: ParsableCommand {
-    func run() throws { print("uninstall: not yet implemented") }
+    func run() throws {
+        let uid = getuid()
+        _ = try? shell("/bin/launchctl", ["bootout", "gui/\(uid)", LaunchAgent.plistURL.path])
+        try? FileManager.default.removeItem(at: LaunchAgent.plistURL)
+        print("uninstalled launchd agent: \(LaunchAgent.label)")
+    }
+}
+
+@discardableResult
+func shell(_ path: String, _ args: [String]) throws -> Int32 {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: path)
+    p.arguments = args
+    try p.run(); p.waitUntilExit()
+    return p.terminationStatus
 }

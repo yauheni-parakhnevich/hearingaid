@@ -48,4 +48,4 @@ cp "$BIN" "$APP/Contents/MacOS/hearingaid"
 codesign --force --deep --sign - --identifier com.hearingaid.daemon "$APP"
 codesign -dv "$APP" 2>&1 | grep -iE "Identifier|Signature" || true
 echo "built: $APP"
-echo "run:   $APP/Contents/MacOS/hearingaid spike"
+echo "run:   $APP/Contents/MacOS/hearingaid install"
