@@ -6,7 +6,7 @@ struct Recorder: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "recorder",
         abstract: "Headless meeting recorder + transcriber.",
-        subcommands: [Start.self, Stop.self, Status.self, Install.self, Uninstall.self, Daemon.self]
+        subcommands: [Start.self, Stop.self, Status.self, Install.self, Uninstall.self, Daemon.self, Spike.self]
     )
 }
 
