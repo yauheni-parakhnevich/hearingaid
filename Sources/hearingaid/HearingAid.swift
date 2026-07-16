@@ -1,4 +1,5 @@
 import ArgumentParser
+import Foundation
 import HearingAidCore
 
 @main
@@ -10,21 +11,112 @@ struct HearingAid: ParsableCommand {
     )
 }
 
+struct Daemon: ParsableCommand {
+    func run() throws {
+        let config = Config.load()
+        let state = DaemonState(config: config)
+        let server = ControlServer(socketPath: Paths.socketPath) { cmd in state.handle(cmd) }
+        try server.run()   // blocks forever (launchd keeps it alive)
+    }
+}
+
+/// Serializes access to the single active session. Runs the async pipeline
+/// synchronously on stop so the socket reply waits for completion.
+final class DaemonState: @unchecked Sendable {
+    private let config: Config
+    private var session: RecordingSession?
+    private let lock = NSLock()
+
+    init(config: Config) { self.config = config }
+
+    func handle(_ cmd: Command) -> Reply {
+        lock.lock(); defer { lock.unlock() }
+        switch cmd {
+        case .start:
+            guard session == nil else { return Reply(ok: false, state: "recording", message: "already recording") }
+            if !HearingAidCore.SystemAudioPermission.isAuthorized {
+                HearingAidCore.SystemAudioPermission.request()
+                guard HearingAidCore.SystemAudioPermission.isAuthorized else {
+                    return Reply(ok: false, state: "idle",
+                                 message: "system audio not authorized — grant hearingaid in System Settings > Privacy > Screen & System Audio Recording")
+                }
+            }
+            do {
+                let s = try RecordingSession(config: config, now: Date())
+                try s.start()
+                session = s
+                return Reply(ok: true, state: "recording", message: "started")
+            } catch {
+                return Reply(ok: false, state: "idle", message: "start failed: \(error)")
+            }
+        case .stop:
+            guard let s = session else { return Reply(ok: false, state: "idle", message: "not recording") }
+            do {
+                let folder = try runBlocking { try await s.finish() }
+                session = nil
+                return Reply(ok: true, state: "idle", message: "saved: \(folder.path)")
+            } catch {
+                session = nil
+                return Reply(ok: false, state: "idle", message: "stop failed: \(error)")
+            }
+        case .status:
+            if let s = session {
+                let elapsed = Int(Date().timeIntervalSince(s.startedAt))
+                return Reply(ok: true, state: "recording", message: "recording \(elapsed)s")
+            }
+            return Reply(ok: true, state: "idle", message: "idle")
+        }
+    }
+
+    /// Box to carry the result out of the `Task` across the semaphore hand-off.
+    /// `@unchecked Sendable` (rather than a plain `nonisolated(unsafe)` local) is
+    /// needed under Swift 6.3's stricter "sending" checks: the compiler can't
+    /// prove `sem.wait()` happens-after the Task's write, so a captured `var`
+    /// still gets flagged even when marked `nonisolated(unsafe)`. Boxing the
+    /// result in its own reference type sidesteps that — we accept the same
+    /// "unsafe" tradeoff, just expressed as a type-level opt-out instead of a
+    /// variable-level one, since the semaphore *does* establish the ordering
+    /// we need at runtime, just not one the checker can see.
+    private final class ResultBox<T>: @unchecked Sendable {
+        var value: Result<T, Error>?
+    }
+
+    private func runBlocking<T>(_ op: sending @escaping () async throws -> T) throws -> T {
+        let sem = DispatchSemaphore(value: 0)
+        let box = ResultBox<T>()
+        Task {
+            do { box.value = .success(try await op()) } catch { box.value = .failure(error) }
+            sem.signal()
+        }
+        sem.wait()
+        return try box.value!.get()
+    }
+}
+
+/// Sends `cmd` to the daemon and prints the reply. Throwing `ExitCode.failure`
+/// on a non-ok reply is the idiomatic ArgumentParser way to exit non-zero: it's
+/// recognized specially by the parser's error handling and exits silently with
+/// the given code instead of printing an "Error: ..." wrapper. Any other thrown
+/// error (e.g. the daemon isn't running) propagates and ArgumentParser reports
+/// it to stderr with a non-zero exit for us.
+private func clientSend(_ cmd: Command) throws {
+    let reply = try ControlClient.send(cmd, socketPath: Paths.socketPath)
+    print(reply.message)
+    if !reply.ok { throw ExitCode.failure }
+}
+
 struct Start: ParsableCommand {
-    func run() throws { print("start: not yet implemented") }
+    func run() throws { try clientSend(.start) }
 }
 struct Stop: ParsableCommand {
-    func run() throws { print("stop: not yet implemented") }
+    func run() throws { try clientSend(.stop) }
 }
 struct Status: ParsableCommand {
-    func run() throws { print("status: not yet implemented") }
+    func run() throws { try clientSend(.status) }
 }
 struct Install: ParsableCommand {
     func run() throws { print("install: not yet implemented") }
 }
 struct Uninstall: ParsableCommand {
     func run() throws { print("uninstall: not yet implemented") }
-}
-struct Daemon: ParsableCommand {
-    func run() throws { print("daemon: not yet implemented") }
 }
