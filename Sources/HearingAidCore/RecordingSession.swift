@@ -25,10 +25,7 @@ public final class RecordingSession {
     }
 
     public static func folderName(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-        return f.string(from: date)
+        RecordingFolder.name(date)
     }
 
     public func start() throws {
