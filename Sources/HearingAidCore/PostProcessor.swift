@@ -66,4 +66,82 @@ public struct PostProcessor {
         guard let have = duration(of: wav16), let want = duration(of: source) else { return false }
         return abs(have - want) <= 1.0
     }
+
+    /// Transcribes both tracks, writes `transcript.md` and `meta.json`, then
+    /// archives raw audio to m4a. Safe to re-run: every step either reuses
+    /// provably-complete intermediates or regenerates them.
+    public func process(folder: URL, startedAt: Date) async throws {
+        let transcriber = Transcriber(config: config)
+        var sources: [String: Source] = [:]
+        var segments: [String: [Segment]] = [:]
+
+        for tag in RecordingFolder.tags {
+            guard let source = PostProcessor.resolveSource(folder: folder, tag: tag) else {
+                throw PostProcessorError.noAudio(tag)
+            }
+            sources[tag] = source
+            segments[tag] = try transcribe(folder: folder, tag: tag,
+                                           source: source, transcriber: transcriber)
+        }
+
+        let header = "Recording — " + RecordingFolder.headerStamp(startedAt)
+        let md = TranscriptMerger.merge(you: segments["you"] ?? [],
+                                        others: segments["others"] ?? [], header: header)
+        try md.write(to: folder.appendingPathComponent("transcript.md"),
+                     atomically: true, encoding: .utf8)
+        log("wrote transcript.md")
+
+        try writeMeta(folder: folder, startedAt: startedAt)
+
+        // Only raw sources need archiving — an m4a source is already the archive.
+        for tag in RecordingFolder.tags {
+            guard case .raw(let raw) = sources[tag] else { continue }
+            log("archiving \(tag).m4a")
+            try await AudioProcessing.encodeM4A(
+                source: raw, dest: folder.appendingPathComponent("\(tag).m4a"))
+            try? FileManager.default.removeItem(at: raw)
+        }
+    }
+
+    private func transcribe(folder: URL, tag: String, source: Source,
+                            transcriber: Transcriber) throws -> [Segment] {
+        let wav16 = folder.appendingPathComponent("\(tag).16k.wav")
+        if PostProcessor.isUsable16k(wav16, matching: source.url) {
+            log("\(tag): reusing \(wav16.lastPathComponent)")
+        } else {
+            try? FileManager.default.removeItem(at: wav16)
+            log("\(tag): downsampling \(source.url.lastPathComponent) → 16 kHz")
+            try AudioProcessing.downsampleToWhisperWav(source: source.url, dest: wav16)
+        }
+
+        // A half-written JSON from a killed run would parse into a truncated
+        // transcript, so it's discarded rather than trusted.
+        let json = folder.appendingPathComponent("\(tag).json")
+        try? FileManager.default.removeItem(at: json)
+
+        log("\(tag): transcribing \(PostProcessor.durationText(wav16))")
+        let segs = try transcriber.transcribe(wav16k: wav16,
+                                              outBase: folder.appendingPathComponent(tag))
+        try? FileManager.default.removeItem(at: wav16)
+        try? FileManager.default.removeItem(at: json)
+        return segs
+    }
+
+    private func writeMeta(folder: URL, startedAt: Date) throws {
+        let meta: [String: Any] = [
+            "start": ISO8601DateFormatter().string(from: startedAt),
+            "model": config.whisperModel,
+            "language": config.language,
+        ]
+        let data = try JSONSerialization.data(withJSONObject: meta,
+                                              options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: folder.appendingPathComponent("meta.json"))
+    }
+
+    /// `(h:mm:ss)` for logging, empty when the duration can't be read.
+    static func durationText(_ url: URL) -> String {
+        guard let d = duration(of: url) else { return "" }
+        let s = Int(d.rounded())
+        return String(format: "(%d:%02d:%02d)", s / 3600, (s % 3600) / 60, s % 60)
+    }
 }
