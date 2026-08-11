@@ -45,7 +45,7 @@ final class DaemonState: @unchecked Sendable {
                 let s = try RecordingSession(config: config, now: Date())
                 try s.start()
                 session = s
-                return Reply(ok: true, state: "recording", message: "started")
+                return Reply(ok: true, state: "recording", message: "started", folder: s.folder.path)
             } catch {
                 return Reply(ok: false, state: "idle", message: "start failed: \(error)")
             }
@@ -62,7 +62,8 @@ final class DaemonState: @unchecked Sendable {
         case .status:
             if let s = session {
                 let elapsed = Int(Date().timeIntervalSince(s.startedAt))
-                return Reply(ok: true, state: "recording", message: "recording \(elapsed)s")
+                return Reply(ok: true, state: "recording", message: "recording \(elapsed)s",
+                             folder: s.folder.path)
             }
             return Reply(ok: true, state: "idle", message: "idle")
         }
