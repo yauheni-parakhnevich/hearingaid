@@ -7,7 +7,8 @@ struct HearingAid: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "hearingaid",
         abstract: "Headless meeting recorder + transcriber.",
-        subcommands: [Start.self, Stop.self, Status.self, Install.self, Uninstall.self, Daemon.self]
+        subcommands: [Start.self, Stop.self, Status.self, ProcessCommand.self,
+                      Install.self, Uninstall.self, Daemon.self]
     )
 }
 
@@ -69,29 +70,33 @@ final class DaemonState: @unchecked Sendable {
         }
     }
 
-    /// Box to carry the result out of the `Task` across the semaphore hand-off.
-    /// `@unchecked Sendable` (rather than a plain `nonisolated(unsafe)` local) is
-    /// needed under Swift 6.3's stricter "sending" checks: the compiler can't
-    /// prove `sem.wait()` happens-after the Task's write, so a captured `var`
-    /// still gets flagged even when marked `nonisolated(unsafe)`. Boxing the
-    /// result in its own reference type sidesteps that — we accept the same
-    /// "unsafe" tradeoff, just expressed as a type-level opt-out instead of a
-    /// variable-level one, since the semaphore *does* establish the ordering
-    /// we need at runtime, just not one the checker can see.
-    private final class ResultBox<T>: @unchecked Sendable {
-        var value: Result<T, Error>?
-    }
+}
 
-    private func runBlocking<T>(_ op: sending @escaping () async throws -> T) throws -> T {
-        let sem = DispatchSemaphore(value: 0)
-        let box = ResultBox<T>()
-        Task {
-            do { box.value = .success(try await op()) } catch { box.value = .failure(error) }
-            sem.signal()
-        }
-        sem.wait()
-        return try box.value!.get()
+/// Box to carry the result out of the `Task` across the semaphore hand-off.
+/// `@unchecked Sendable` (rather than a plain `nonisolated(unsafe)` local) is
+/// needed under Swift 6.3's stricter "sending" checks: the compiler can't
+/// prove `sem.wait()` happens-after the Task's write, so a captured `var`
+/// still gets flagged even when marked `nonisolated(unsafe)`. Boxing the
+/// result in its own reference type sidesteps that — we accept the same
+/// "unsafe" tradeoff, just expressed as a type-level opt-out instead of a
+/// variable-level one, since the semaphore *does* establish the ordering
+/// we need at runtime, just not one the checker can see.
+final class ResultBox<T>: @unchecked Sendable {
+    var value: Result<T, Error>?
+}
+
+/// Runs an async operation to completion from a synchronous context. Both the
+/// daemon's stop handler and `process` need this — `ParsableCommand.run()` and
+/// the socket dispatch are alike synchronous.
+func runBlocking<T>(_ op: sending @escaping () async throws -> T) throws -> T {
+    let sem = DispatchSemaphore(value: 0)
+    let box = ResultBox<T>()
+    Task {
+        do { box.value = .success(try await op()) } catch { box.value = .failure(error) }
+        sem.signal()
     }
+    sem.wait()
+    return try box.value!.get()
 }
 
 /// Sends `cmd` to the daemon and prints the reply. Throwing `ExitCode.failure`
@@ -114,6 +119,81 @@ struct Stop: ParsableCommand {
 }
 struct Status: ParsableCommand {
     func run() throws { try clientSend(.status) }
+}
+
+/// Named `ProcessCommand` rather than `Process` so it doesn't shadow
+/// `Foundation.Process`, which `shell()` below relies on.
+struct ProcessCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "process",
+        abstract: "Transcribe recordings whose processing never finished.")
+
+    @Argument(help: "Recording folders to process. Default: every unfinished recording in the base dir.")
+    var folders: [String] = []
+
+    @Flag(name: .long, help: "List what would be processed, then exit.")
+    var dryRun = false
+
+    func run() throws {
+        let config = Config.load()
+        let active = activeFolderPath()
+        let targets = try resolveTargets(config: config, active: active)
+
+        guard !targets.isEmpty else {
+            print("nothing to process")
+            return
+        }
+        if dryRun {
+            for t in targets { print(t.path) }
+            return
+        }
+
+        // Whisper on a long track runs for minutes, so this stays in the CLI
+        // process: routing it through the daemon would hold its lock and hang
+        // `status` and `start` for the duration.
+        var failed = 0
+        for folder in targets {
+            print(folder.lastPathComponent)
+            do {
+                let startedAt = RecordingFolder.startedAt(of: folder)
+                try runBlocking {
+                    try await PostProcessor(config: config, log: { print("  \($0)") })
+                        .process(folder: folder, startedAt: startedAt)
+                }
+                print("done: \(folder.path)")
+            } catch {
+                failed += 1
+                FileHandle.standardError.write(Data("  failed: \(error)\n".utf8))
+            }
+        }
+        if failed > 0 { throw ExitCode.failure }
+    }
+
+    private func resolveTargets(config: Config, active: String?) throws -> [URL] {
+        guard !folders.isEmpty else {
+            return try RecordingFolder.scanIncomplete(baseDir: config.expandedBaseDir)
+                .filter { $0.standardizedFileURL.path != active }
+        }
+        return try folders.map { arg in
+            let url = URL(fileURLWithPath: (arg as NSString).expandingTildeInPath)
+                .standardizedFileURL
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                throw ValidationError("no such folder: \(url.path)")
+            }
+            guard url.path != active else {
+                throw ValidationError("\(url.lastPathComponent) is being recorded right now — stop first")
+            }
+            return url
+        }
+    }
+
+    /// The folder the daemon is recording into, if any. A daemon that isn't
+    /// running means nothing is active, so an unreachable socket is not an error.
+    private func activeFolderPath() -> String? {
+        guard let reply = try? ControlClient.send(.status, socketPath: Paths.socketPath),
+              reply.state == "recording", let folder = reply.folder else { return nil }
+        return URL(fileURLWithPath: folder).standardizedFileURL.path
+    }
 }
 struct Install: ParsableCommand {
     func run() throws {
