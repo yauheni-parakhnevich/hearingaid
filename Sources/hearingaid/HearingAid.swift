@@ -135,6 +135,12 @@ struct ProcessCommand: ParsableCommand {
     var dryRun = false
 
     func run() throws {
+        // This command runs for minutes per track. stdout is block-buffered when
+        // it isn't a tty, which would hold every progress line until exit — and
+        // lose them all if the run is interrupted. Line-buffer it so redirecting
+        // to a log still shows progress live.
+        setvbuf(stdout, nil, _IOLBF, 0)
+
         let config = Config.load()
         let active = activeFolderPath()
         let targets = try resolveTargets(config: config, active: active)

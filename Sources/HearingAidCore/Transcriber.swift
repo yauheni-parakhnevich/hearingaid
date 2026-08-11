@@ -18,15 +18,27 @@ public struct Transcriber {
             "-of", outBase.path,
             "-f", wav16k.path,
         ]
-        let errPipe = Pipe()
-        proc.standardError = errPipe
-        proc.standardOutput = Pipe()
+        // whisper-cli streams every segment to stdout and progress to stderr.
+        // A Pipe nobody drains fills its 64 KB buffer and blocks the child
+        // forever, so anything past roughly 40 minutes of audio hangs. stdout
+        // is discarded outright — segments are read back from the JSON file —
+        // and stderr goes to a temp file, which has no such limit and is still
+        // there to quote if whisper fails.
+        let errLog = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hearingaid-whisper-\(UUID().uuidString).log")
+        FileManager.default.createFile(atPath: errLog.path, contents: nil)
+        let errHandle = try FileHandle(forWritingTo: errLog)
+        defer {
+            try? errHandle.close()
+            try? FileManager.default.removeItem(at: errLog)
+        }
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = errHandle
         try proc.run()
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            throw TranscriberError.whisperFailed(proc.terminationStatus,
-                String(data: errData, encoding: .utf8) ?? "")
+            let text = (try? String(contentsOf: errLog, encoding: .utf8)) ?? ""
+            throw TranscriberError.whisperFailed(proc.terminationStatus, text)
         }
         let jsonURL = URL(fileURLWithPath: outBase.path + ".json")
         guard let data = try? Data(contentsOf: jsonURL) else { throw TranscriberError.noJSON }
