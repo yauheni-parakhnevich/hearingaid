@@ -19,6 +19,7 @@ public final class SystemCapture {
     private var aggID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
     private var file: AVAudioFile?
+    private var startedAt: Date?
 
     public init(url: URL) { self.url = url }
 
@@ -52,8 +53,27 @@ public final class SystemCapture {
             mScope: kAudioObjectPropertyScopeInput, mElement: 0)
         var asbd = AudioStreamBasicDescription()
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        guard AudioObjectGetPropertyData(aggID, &addr, 0, nil, &size, &asbd) == noErr,
-              let format = AVAudioFormat(streamDescription: &asbd) else {
+        guard AudioObjectGetPropertyData(aggID, &addr, 0, nil, &size, &asbd) == noErr else {
+            throw SystemCaptureError.formatUnavailable
+        }
+        // The stream format can lie about the rate: with a Bluetooth headset in
+        // HFP the tap delivers 16/24 kHz frames while the format still claims
+        // 48 kHz, so the file plays 2–3× fast. The device's nominal rate is the
+        // pace IO actually runs at — trust it when the two disagree.
+        var nominal = Float64(0)
+        var nomAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var nomSize = UInt32(MemoryLayout<Float64>.size)
+        if AudioObjectGetPropertyData(aggID, &nomAddr, 0, nil, &nomSize, &nominal) == noErr,
+           (8000...192_000).contains(nominal),
+           abs(nominal - asbd.mSampleRate) / asbd.mSampleRate > 0.01 {
+            warn("stream format claims \(Int(asbd.mSampleRate)) Hz but device runs at "
+                 + "\(Int(nominal)) Hz — recording at \(Int(nominal))")
+            asbd.mSampleRate = nominal
+        }
+        guard let format = AVAudioFormat(streamDescription: &asbd) else {
             throw SystemCaptureError.formatUnavailable
         }
         // Interleaved float32 to match the tap; otherwise ExtAudioFileWrite → -50.
@@ -70,6 +90,7 @@ public final class SystemCapture {
             try? file.write(from: buf)
         }
         AudioDeviceStart(aggID, procID)
+        startedAt = Date()
     }
 
     public func stop() {
@@ -80,7 +101,38 @@ public final class SystemCapture {
         aggID = AudioObjectID(kAudioObjectUnknown)
         tapID = AudioObjectID(kAudioObjectUnknown)
         procID = nil
+        fixHeaderIfRateLied()
         file = nil
+        startedAt = nil
+    }
+
+    /// Backstop for the nominal-rate check in `start()`: frames written over
+    /// wall-clock time is ground truth for the rate the device really ran at.
+    /// Runs after capture halts, before the post-processor reads the file.
+    private func fixHeaderIfRateLied() {
+        guard let file, let startedAt else { return }
+        let frames = file.length
+        let elapsed = Date().timeIntervalSince(startedAt)
+        let headerRate = file.processingFormat.sampleRate
+        self.file = nil   // close the writer before touching the header
+        if let rate = SampleRateFix.inferredRate(frames: frames, elapsed: elapsed,
+                                                 headerRate: headerRate) {
+            do {
+                try SampleRateFix.patchWavSampleRate(url: url, to: rate)
+                warn("header said \(Int(headerRate)) Hz but device ran at \(Int(rate)) Hz — "
+                     + "patched \(url.lastPathComponent)")
+            } catch {
+                warn("rate mismatch in \(url.lastPathComponent) but patch failed: \(error)")
+            }
+        } else if elapsed >= 10, headerRate > 0,
+                  abs(Double(frames) / elapsed - headerRate) / headerRate > 0.02 {
+            warn("\(url.lastPathComponent) frames don't match wall clock or any standard "
+                 + "rate — likely a mid-recording rate change; file may play at wrong speed")
+        }
+    }
+
+    private func warn(_ message: String) {
+        FileHandle.standardError.write(Data("system capture: \(message)\n".utf8))
     }
 
     /// UID of the current default system output device, used as the aggregate's clock.
