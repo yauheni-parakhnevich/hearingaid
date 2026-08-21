@@ -8,6 +8,14 @@ public enum LaunchAgent {
             .appendingPathComponent("Library/LaunchAgents/\(label).plist")
     }
 
+    /// Where launchd sends the daemon's stdout/stderr. The daemon's capture
+    /// warnings (rate mismatches, header patches) only exist on stderr — without
+    /// this file they vanish and a bad recording leaves nothing to diagnose.
+    public static var logURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/hearingaid.log")
+    }
+
     public static func plist(programPath: String) -> String {
         """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -27,6 +35,10 @@ public enum LaunchAgent {
             <true/>
             <key>ProcessType</key>
             <string>Interactive</string>
+            <key>StandardOutPath</key>
+            <string>\(logURL.path)</string>
+            <key>StandardErrorPath</key>
+            <string>\(logURL.path)</string>
         </dict>
         </plist>
         """

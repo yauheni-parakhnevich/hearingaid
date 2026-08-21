@@ -18,8 +18,16 @@ public final class SystemCapture {
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
-    private var file: AVAudioFile?
+    private var writer: RateAdaptingWriter?
     private var startedAt: Date?
+    private var fileRate: Double = 0
+    private var rateListener: AudioObjectPropertyListenerBlock?
+    private let rateQueue = DispatchQueue(label: "com.hearingaid.rate")
+    /// The rate the device is running at right now; the IOProc reinterprets
+    /// incoming buffers with it so a mid-recording HFP flip converts instead of
+    /// corrupting. Guarded by `formatLock` (listener thread vs IO thread).
+    private var currentFormat: AVAudioFormat?
+    private let formatLock = NSLock()
 
     public init(url: URL) { self.url = url }
 
@@ -76,45 +84,94 @@ public final class SystemCapture {
         guard let format = AVAudioFormat(streamDescription: &asbd) else {
             throw SystemCaptureError.formatUnavailable
         }
-        // Interleaved float32 to match the tap; otherwise ExtAudioFileWrite → -50.
-        let file = try AVAudioFile(
-            forWriting: url, settings: format.settings,
-            commonFormat: .pcmFormatFloat32, interleaved: true)
-        self.file = file
+        // Interleaved float32 to match the tap; otherwise the write fails with -50.
+        let writer = try RateAdaptingWriter(url: url, format: format)
+        self.writer = writer
+        self.fileRate = format.sampleRate
+        self.currentFormat = format
+        listenForRateChanges(startingASBD: asbd)
 
-        // Capture file + format strongly in the realtime IOProc (the block is not
+        // Capture writer + self strongly in the IOProc (the block is not
         // @Sendable). stop() halts the device before these refs are dropped.
-        status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggID, nil) { _, inData, _, _, _ in
-            guard let buf = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: inData, deallocator: nil)
+        // The buffer is declared at whatever rate the device runs at right now;
+        // the writer converts it onto the file's fixed rate, so a headset
+        // flipping HFP<->A2DP mid-recording no longer corrupts the track.
+        status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggID, nil) { [weak self] _, inData, _, _, _ in
+            guard let self else { return }
+            self.formatLock.lock()
+            let liveFormat = self.currentFormat ?? format
+            self.formatLock.unlock()
+            guard let buf = AVAudioPCMBuffer(pcmFormat: liveFormat, bufferListNoCopy: inData, deallocator: nil)
             else { return }
-            try? file.write(from: buf)
+            try? writer.write(buf)
         }
         AudioDeviceStart(aggID, procID)
         startedAt = Date()
     }
 
+    /// Watches the aggregate's nominal rate. When the clock device changes pace
+    /// mid-recording (HFP flip), the tap keeps the same byte layout but delivers
+    /// frames at the new rate — swap the interpretation the IOProc uses.
+    private func listenForRateChanges(startingASBD: AudioStreamBasicDescription) {
+        var nomAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        let aggID = self.aggID
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self else { return }
+            var rate = Float64(0)
+            var addr = nomAddr
+            var size = UInt32(MemoryLayout<Float64>.size)
+            guard AudioObjectGetPropertyData(aggID, &addr, 0, nil, &size, &rate) == noErr,
+                  (8000...192_000).contains(rate) else { return }
+            var asbd = startingASBD
+            asbd.mSampleRate = rate
+            guard let newFormat = AVAudioFormat(streamDescription: &asbd) else { return }
+            self.formatLock.lock()
+            let changed = self.currentFormat?.sampleRate != rate
+            self.currentFormat = newFormat
+            self.formatLock.unlock()
+            if changed {
+                self.warn("device rate changed to \(Int(rate)) Hz — converting to \(Int(self.fileRate)) Hz")
+            }
+        }
+        if AudioObjectAddPropertyListenerBlock(aggID, &nomAddr, rateQueue, listener) == noErr {
+            rateListener = listener
+        }
+    }
+
     public func stop() {
         if aggID != kAudioObjectUnknown { AudioDeviceStop(aggID, procID) }
         if let procID, aggID != kAudioObjectUnknown { AudioDeviceDestroyIOProcID(aggID, procID) }
+        if let rateListener, aggID != kAudioObjectUnknown {
+            var nomAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyNominalSampleRate,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain)
+            AudioObjectRemovePropertyListenerBlock(aggID, &nomAddr, rateQueue, rateListener)
+        }
+        rateListener = nil
         if aggID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggID) }
         if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID) }
         aggID = AudioObjectID(kAudioObjectUnknown)
         tapID = AudioObjectID(kAudioObjectUnknown)
         procID = nil
         fixHeaderIfRateLied()
-        file = nil
         startedAt = nil
     }
 
-    /// Backstop for the nominal-rate check in `start()`: frames written over
-    /// wall-clock time is ground truth for the rate the device really ran at.
-    /// Runs after capture halts, before the post-processor reads the file.
+    /// Backstop for the nominal-rate check in `start()` and the live rate
+    /// listener: frames written over wall-clock time is ground truth for the
+    /// rate the device really ran at. Runs after capture halts, before the
+    /// post-processor reads the file.
     private func fixHeaderIfRateLied() {
-        guard let file, let startedAt else { return }
-        let frames = file.length
+        guard let writer, let startedAt else { return }
+        let frames = writer.length
         let elapsed = Date().timeIntervalSince(startedAt)
-        let headerRate = file.processingFormat.sampleRate
-        self.file = nil   // close the writer before touching the header
+        let headerRate = fileRate
+        writer.close()
+        self.writer = nil   // close before touching the header
         if let rate = SampleRateFix.inferredRate(frames: frames, elapsed: elapsed,
                                                  headerRate: headerRate) {
             do {

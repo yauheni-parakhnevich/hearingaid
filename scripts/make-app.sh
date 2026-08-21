@@ -10,7 +10,11 @@ CONFIG="${1:-debug}"
 BIN="$ROOT/.build/$CONFIG/hearingaid"
 APP="$ROOT/dist/hearingaid.app"
 
-[ -f "$BIN" ] || { echo "binary not found: $BIN (run: swift build)"; exit 1; }
+# Always rebuild — copying whatever binary happens to sit in .build has already
+# shipped a 10-day-old daemon once (the HFP rate fix silently never deployed).
+swift build --package-path "$ROOT" -c "$CONFIG" --product hearingaid
+
+[ -f "$BIN" ] || { echo "binary not found after build: $BIN"; exit 1; }
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
