@@ -60,4 +60,34 @@ func postProcessorTests() {
         expect(PostProcessor.duration(of: dir.appendingPathComponent("nope.wav")) == nil,
                "missing file has no duration")
     }
+
+    suite("PostProcessor.repairUnfinalizedAudio") {
+        let base = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        // The folder a killed daemon leaves: mic wav never finalized, system
+        // wav closed cleanly, plus a stub 16k from the run that already failed.
+        let folder = base.appendingPathComponent("2026-09-04_14-04-30", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let you = folder.appendingPathComponent("you.raw.wav")
+        let others = folder.appendingPathComponent("others.raw.wav")
+        try writeSilentWav(you, seconds: 3, sampleRate: 48000)
+        try writeSilentWav(others, seconds: 3, sampleRate: 48000)
+        try unfinalizeWav(you)
+
+        expectEqual(try PostProcessor.repairUnfinalizedAudio(folder: folder), ["you"],
+                    "only the unfinalized track is repaired")
+        let d = PostProcessor.duration(of: you)
+        expect(d != nil && abs(d! - 3) < 0.01,
+               "you.raw.wav readable again, got \(String(describing: d))")
+
+        // A folder with nothing to fix reports nothing and is safe to re-run.
+        expectEqual(try PostProcessor.repairUnfinalizedAudio(folder: folder), [],
+                    "second pass has nothing to repair")
+
+        // Missing tracks are not this function's problem — process() reports those.
+        let bare = try makeFolder(in: base, named: "bare", files: [])
+        expectEqual(try PostProcessor.repairUnfinalizedAudio(folder: bare), [],
+                    "no audio, nothing to repair")
+    }
 }

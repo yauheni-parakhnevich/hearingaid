@@ -67,10 +67,28 @@ public struct PostProcessor {
         return abs(have - want) <= 1.0
     }
 
+    /// Puts the sizes back into any raw wav in `folder` whose header was never
+    /// finalized, and returns the tags it repaired. A daemon killed mid-capture
+    /// (crash, logout, reboot) never closes its `AVAudioFile`s, so the samples
+    /// are all on disk under a header saying the file is empty — every later
+    /// read of it fails with Core Audio -50. Recovering those folders is what
+    /// `process` is for, so this runs before anything reads the audio.
+    @discardableResult
+    public static func repairUnfinalizedAudio(folder: URL) throws -> [String] {
+        try RecordingFolder.tags.filter { tag in
+            guard case .raw(let raw) = resolveSource(folder: folder, tag: tag) else { return false }
+            return try WavRepair.repairIfUnfinalized(url: raw) != nil
+        }
+    }
+
     /// Transcribes both tracks, writes `transcript.md` and `meta.json`, then
     /// archives raw audio to m4a. Safe to re-run: every step either reuses
     /// provably-complete intermediates or regenerates them.
     public func process(folder: URL, startedAt: Date) async throws {
+        for tag in try PostProcessor.repairUnfinalizedAudio(folder: folder) {
+            log("\(tag): recovered an unfinalized wav header — capture was killed mid-recording")
+        }
+
         let transcriber = Transcriber(config: config)
         var sources: [String: Source] = [:]
         var segments: [String: [Segment]] = [:]
