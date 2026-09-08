@@ -1,0 +1,179 @@
+# hearingaid
+
+A headless macOS meeting recorder and transcriber. It captures your microphone
+and the system audio output as two separate tracks, transcribes both locally
+with [whisper.cpp](https://github.com/ggerganov/whisper.cpp), and merges them
+into a single speaker-labelled markdown transcript.
+
+Nothing leaves the machine — capture, transcription and merging all run locally.
+
+## How it works
+
+A launchd agent runs a daemon that listens on a Unix socket in
+`~/Library/Application Support/hearingaid/`. The CLI (`start`, `stop`,
+`status`) is a thin client that talks to it.
+
+On `start` the daemon opens two captures into a timestamped folder:
+
+| Track | Source | Capture path |
+| --- | --- | --- |
+| `you` | Microphone | `AVAudioEngine` input tap |
+| `others` | System audio output | Core Audio process tap in a private aggregate device |
+
+On `stop` the post-processing pipeline runs: each track is downsampled to
+16 kHz, transcribed with `whisper-cli`, and the two segment lists are merged by
+timestamp into `transcript.md`. The raw wavs are then archived to m4a and
+deleted.
+
+## Requirements
+
+- macOS 14.4 or later (the Core Audio process tap API)
+- Swift 6.0 toolchain — Command Line Tools is enough, Xcode is not required
+- whisper.cpp, built, plus at least one model
+
+The default config expects an English-only model (`ggml-base.en.bin`). The
+`--language` flag additionally needs a multilingual model
+(`ggml-large-v3-turbo.bin`); an `.en` model would silently transcribe other
+languages as English.
+
+## Build and install
+
+```sh
+scripts/make-app.sh                              # builds and signs dist/hearingaid.app
+dist/hearingaid.app/Contents/MacOS/hearingaid install
+```
+
+**The `.app` bundle is required.** A bare CLI binary has no responsible code
+identity, so macOS never fires the system-audio TCC prompt — and an
+unauthorized process tap does not error, it just returns all-zero buffers. The
+result is a recording where the `others` track is silent. `make-app.sh` always
+rebuilds before assembling the bundle, so the shipped binary can't drift from
+the source.
+
+`install` writes `~/Library/LaunchAgents/com.hearingaid.daemon.plist` and
+bootstraps it. Daemon stdout and stderr go to `~/Library/Logs/hearingaid.log`
+— capture warnings about sample-rate mismatches and header patches only exist
+there.
+
+### Permissions
+
+Two prompts, both on first `start`:
+
+- **Microphone** — the ordinary TCC path, prompts normally.
+- **System audio** — System Settings → Privacy & Security → Screen & System
+  Audio Recording. Requested through the private TCC SPI, since Core Audio
+  gives no error when the tap is unauthorized.
+
+## Usage
+
+```sh
+hearingaid start                 # begin recording
+hearingaid status                # "recording 143s" or "idle"
+hearingaid stop                  # stop, transcribe, merge, archive
+hearingaid uninstall             # remove the launchd agent
+```
+
+`stop` blocks until the transcript is written — whisper takes minutes on a long
+meeting.
+
+### Recovering unfinished recordings
+
+If the daemon is killed mid-recording (crash, logout, reboot) or dies during
+transcription, the folder is left with audio and no transcript. `process`
+picks those up:
+
+```sh
+hearingaid process                       # every unfinished recording under baseDir
+hearingaid process --dry-run             # list what would be processed
+hearingaid process ~/Recordings/2026-09-04_14-04-30
+```
+
+It repairs wav headers that were never finalized, reuses intermediate files
+only when they provably cover the whole source, and skips the folder that is
+being recorded into right now.
+
+### Transcribing in another language
+
+```sh
+hearingaid process ~/Recordings/2026-09-04_14-04-30 --language ru
+```
+
+Additive: it switches to the multilingual model and writes
+`transcript_RU.md` and `meta_RU.json` alongside the existing transcript rather
+than replacing it. Needs explicit folders.
+
+## Output
+
+```
+~/Recordings/2026-09-04_14-04-30/
+├── you.m4a           # microphone, archived
+├── others.m4a        # system audio, archived
+├── transcript.md
+└── meta.json         # start time, model and language actually used
+```
+
+`transcript.md` interleaves both tracks in timestamp order:
+
+```markdown
+# Recording — 2026-09-04 14:04
+
+**[00:00:03] You:** morning, can you hear me
+**[00:00:06] Others:** yep, coming through fine
+```
+
+## Configuration
+
+`~/Library/Application Support/hearingaid/config.json`. Any missing key falls
+back to its default, so adding a field never resets the others.
+
+```json
+{
+  "baseDir": "~/Recordings",
+  "whisperBinary": "/path/to/whisper.cpp/build/bin/whisper-cli",
+  "whisperModel": "/path/to/whisper.cpp/models/ggml-base.en.bin",
+  "multilingualModel": "/path/to/whisper.cpp/models/ggml-large-v3-turbo.bin",
+  "language": "auto",
+  "audioFormat": "m4a"
+}
+```
+
+## Tests
+
+```sh
+swift run HearingAidTests
+```
+
+Not `swift test` — Command Line Tools ships neither XCTest nor swift-testing,
+so `HearingAidTests` is a dependency-free runner built as an ordinary
+executable target.
+
+## Layout
+
+```
+Sources/HearingAidCore/     capture, transcription, post-processing
+Sources/hearingaid/         CLI and daemon
+Sources/HearingAidTests/    test runner and tests
+scripts/make-app.sh         bundle assembly and signing
+docs/superpowers/           design specs and implementation plans
+```
+
+Notable pieces in `HearingAidCore`:
+
+- `SystemCapture` / `MicCapture` — the two capture paths
+- `RateAdaptingWriter` — converts incoming buffers onto the file's format when
+  the hardware rate changes mid-recording
+- `SampleRateFix` — a Bluetooth headset dropping to HFP reports a rate that
+  isn't the rate it delivers, leaving a track that plays 2–3× fast; frames over
+  wall-clock time is the ground truth used to patch the header
+- `WavRepair` — restores the size fields of a wav whose writer was never closed
+- `PostProcessor` — the whole post-capture pipeline, re-runnable end to end
+
+## Known limitations
+
+- An audio route change during recording restarts the mic engine, and
+  `AVAudioEngine.installTap` can raise an Objective-C exception that Swift's
+  `try?` cannot catch — which aborts the daemon. The retry path guards against
+  the common transient-format case, but not all of them.
+- One recording at a time. `start` while recording is rejected.
+- Speaker labels are per-track, not per-person: everyone on the far end of the
+  call is `Others`.
