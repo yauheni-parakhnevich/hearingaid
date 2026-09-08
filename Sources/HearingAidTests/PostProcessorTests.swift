@@ -90,4 +90,71 @@ func postProcessorTests() {
         expectEqual(try PostProcessor.repairUnfinalizedAudio(folder: bare), [],
                     "no audio, nothing to repair")
     }
+
+    suite("PostProcessor language variants") {
+        // No override: every name and setting is exactly what it was before.
+        expectEqual(PostProcessor.transcriptName(language: nil), "transcript.md")
+        expectEqual(PostProcessor.metaName(language: nil), "meta.json")
+        expectEqual(PostProcessor.effectiveConfig(Config.default, language: nil),
+                    Config.default, "no override leaves the config untouched")
+
+        // A language override renames the outputs so a second pass over an
+        // already-transcribed folder cannot clobber the first transcript.
+        expectEqual(PostProcessor.transcriptName(language: "ru"), "transcript_RU.md")
+        expectEqual(PostProcessor.metaName(language: "ru"), "meta_RU.json")
+        expectEqual(PostProcessor.transcriptName(language: "de"), "transcript_DE.md")
+
+        // ...and swaps in the multilingual model. The default model is
+        // English-only and answers `-l ru` with a warning, not an error, so
+        // forgetting this would produce an English transcript of Russian speech.
+        let ru = PostProcessor.effectiveConfig(Config.default, language: "ru")
+        expectEqual(ru.whisperModel, Config.default.multilingualModel,
+                    "override runs on the multilingual model")
+        expectEqual(ru.language, "ru", "override reaches whisper as -l ru")
+        expectEqual(ru.baseDir, Config.default.baseDir, "nothing else changes")
+
+        // The transcript says which language pass produced it.
+        let stamp = Date(timeIntervalSince1970: 1_757_000_000)
+        expect(!PostProcessor.header(startedAt: stamp, language: nil).contains("("),
+               "default header is unchanged")
+        expect(PostProcessor.header(startedAt: stamp, language: "ru").hasSuffix(" (ru)"),
+               "variant header names the language, got "
+               + PostProcessor.header(startedAt: stamp, language: "ru"))
+    }
+
+    suite("PostProcessor.prepareLanguage") {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let model = dir.appendingPathComponent("ggml-large-v3-turbo.bin")
+        try touch(model)
+        var config = Config.default
+        config.multilingualModel = model.path
+
+        expectEqual(try PostProcessor.prepareLanguage("ru", config: config), "ru")
+        expectEqual(try PostProcessor.prepareLanguage("RU", config: config), "ru",
+                    "case is normalized so the filename suffix is predictable")
+        expectEqual(try PostProcessor.prepareLanguage("yue", config: config), "yue",
+                    "three-letter codes are valid")
+
+        // The code becomes a filename. Nothing that can escape the folder.
+        for bad in ["../../etc/passwd", "ru/x", "", "russian", "r"] {
+            do {
+                _ = try PostProcessor.prepareLanguage(bad, config: config)
+                expect(false, "\(bad.debugDescription) should be rejected")
+            } catch {}
+        }
+
+        // Refuse before spending minutes: whisper would otherwise warn and
+        // transcribe Russian as English.
+        var missing = Config.default
+        missing.multilingualModel = dir.appendingPathComponent("absent.bin").path
+        do {
+            _ = try PostProcessor.prepareLanguage("ru", config: missing)
+            expect(false, "a missing multilingual model should be refused")
+        } catch {
+            expect("\(error)".contains("download-ggml-model.sh"),
+                   "error tells the user how to get the model, got \(error)")
+        }
+    }
 }

@@ -3,10 +3,19 @@ import Foundation
 
 public enum PostProcessorError: Error, CustomStringConvertible {
     case noAudio(String)
+    case invalidLanguage(String)
+    case multilingualModelMissing(String)
 
     public var description: String {
         switch self {
         case .noAudio(let tag): return "no audio for track \"\(tag)\""
+        case .invalidLanguage(let code):
+            return "not a whisper language code: \(code.debugDescription) "
+                + "— expected two or three letters, e.g. ru, en, de"
+        case .multilingualModelMissing(let path):
+            return "no multilingual model at \(path) — the default model is "
+                + "English-only and would transcribe the audio as English. Get one with: "
+                + "whisper.cpp/models/download-ggml-model.sh large-v3-turbo"
         }
     }
 }
@@ -30,10 +39,16 @@ public struct PostProcessor {
     }
 
     let config: Config
+    /// Language to transcribe in, overriding the config. `nil` is the ordinary
+    /// run; anything else renames the outputs and switches to the multilingual
+    /// model, so re-running a finished folder in another language is additive.
+    let language: String?
     let log: (String) -> Void
 
-    public init(config: Config, log: @escaping (String) -> Void = { _ in }) {
+    public init(config: Config, language: String? = nil,
+                log: @escaping (String) -> Void = { _ in }) {
         self.config = config
+        self.language = language
         self.log = log
     }
 
@@ -81,6 +96,55 @@ public struct PostProcessor {
         }
     }
 
+    /// Normalizes a `--language` code and checks the run can actually work,
+    /// before it spends minutes on whisper. Two failures are worth catching
+    /// early: a code that is not a language (it becomes part of a filename), and
+    /// a missing multilingual model (whisper would warn and transcribe in
+    /// English rather than fail).
+    public static func prepareLanguage(_ code: String, config: Config) throws -> String {
+        let normalized = code.lowercased()
+        guard normalized.range(of: "^[a-z]{2,3}$", options: .regularExpression) != nil else {
+            throw PostProcessorError.invalidLanguage(code)
+        }
+        guard FileManager.default.fileExists(atPath: config.multilingualModel) else {
+            throw PostProcessorError.multilingualModelMissing(config.multilingualModel)
+        }
+        return normalized
+    }
+
+    /// What a language override adds to every filename the run produces, so a
+    /// second pass over an already-transcribed folder cannot clobber the first.
+    private static func suffix(_ language: String?) -> String {
+        language.map { "_" + $0.uppercased() } ?? ""
+    }
+
+    public static func transcriptName(language: String?) -> String {
+        "transcript\(suffix(language)).md"
+    }
+
+    public static func metaName(language: String?) -> String {
+        "meta\(suffix(language)).json"
+    }
+
+    /// The config the transcriber actually runs under. A language override also
+    /// swaps in the multilingual model: the default is an English-only `.en`
+    /// build, and whisper answers `-l ru` on one of those with
+    /// "model is not multilingual, ignoring language" — a warning, not an
+    /// error — then transcribes Russian speech as English.
+    public static func effectiveConfig(_ config: Config, language: String?) -> Config {
+        guard let language else { return config }
+        var c = config
+        c.whisperModel = config.multilingualModel
+        c.language = language
+        return c
+    }
+
+    /// Transcript title. A variant run says which language produced it.
+    public static func header(startedAt: Date, language: String?) -> String {
+        let base = "Recording — " + RecordingFolder.headerStamp(startedAt)
+        return language.map { "\(base) (\($0))" } ?? base
+    }
+
     /// Transcribes both tracks, writes `transcript.md` and `meta.json`, then
     /// archives raw audio to m4a. Safe to re-run: every step either reuses
     /// provably-complete intermediates or regenerates them.
@@ -89,7 +153,8 @@ public struct PostProcessor {
             log("\(tag): recovered an unfinalized wav header — capture was killed mid-recording")
         }
 
-        let transcriber = Transcriber(config: config)
+        let transcriber = Transcriber(
+            config: PostProcessor.effectiveConfig(config, language: language))
         var sources: [String: Source] = [:]
         var segments: [String: [Segment]] = [:]
 
@@ -102,12 +167,13 @@ public struct PostProcessor {
                                            source: source, transcriber: transcriber)
         }
 
-        let header = "Recording — " + RecordingFolder.headerStamp(startedAt)
+        let header = PostProcessor.header(startedAt: startedAt, language: language)
         let md = TranscriptMerger.merge(you: segments["you"] ?? [],
                                         others: segments["others"] ?? [], header: header)
-        try md.write(to: folder.appendingPathComponent("transcript.md"),
+        let name = PostProcessor.transcriptName(language: language)
+        try md.write(to: folder.appendingPathComponent(name),
                      atomically: true, encoding: .utf8)
-        log("wrote transcript.md")
+        log("wrote \(name)")
 
         try writeMeta(folder: folder, startedAt: startedAt)
 
@@ -146,14 +212,18 @@ public struct PostProcessor {
     }
 
     private func writeMeta(folder: URL, startedAt: Date) throws {
+        // Records what the run actually used, not what the config holds — the
+        // two differ whenever a language override swapped the model.
+        let used = PostProcessor.effectiveConfig(config, language: language)
         let meta: [String: Any] = [
             "start": ISO8601DateFormatter().string(from: startedAt),
-            "model": config.whisperModel,
-            "language": config.language,
+            "model": used.whisperModel,
+            "language": used.language,
         ]
         let data = try JSONSerialization.data(withJSONObject: meta,
                                               options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: folder.appendingPathComponent("meta.json"))
+        try data.write(to: folder.appendingPathComponent(
+            PostProcessor.metaName(language: language)))
     }
 
     /// `(h:mm:ss)` for logging, empty when the duration can't be read.

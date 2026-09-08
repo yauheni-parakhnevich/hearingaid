@@ -134,6 +134,13 @@ struct ProcessCommand: ParsableCommand {
     @Flag(name: .long, help: "List what would be processed, then exit.")
     var dryRun = false
 
+    @Option(name: .long, help: ArgumentHelp(
+        "Transcribe in this language instead of the configured one.",
+        discussion: "Writes transcript_<CODE>.md and meta_<CODE>.json alongside the "
+            + "existing transcript, and runs the multilingual model rather than the "
+            + "English-only default. Needs explicit folders — e.g. --language ru."))
+    var language: String?
+
     func run() throws {
         // This command runs for minutes per track. stdout is block-buffered when
         // it isn't a tty, which would hold every progress line until exit — and
@@ -142,6 +149,18 @@ struct ProcessCommand: ParsableCommand {
         setvbuf(stdout, nil, _IOLBF, 0)
 
         let config = Config.load()
+
+        // A language pass re-transcribes folders that are already finished, so
+        // it never sweeps the whole base dir the way a bare `process` does.
+        var languageOverride: String?
+        if let language {
+            guard !folders.isEmpty else {
+                throw ValidationError("--language needs the folders to re-transcribe, e.g."
+                    + "\n  hearingaid process ~/Recordings/2026-09-04_14-04-30 --language ru")
+            }
+            languageOverride = try PostProcessor.prepareLanguage(language, config: config)
+        }
+
         let active = activeFolderPath()
         let targets = try resolveTargets(config: config, active: active)
 
@@ -163,7 +182,8 @@ struct ProcessCommand: ParsableCommand {
             do {
                 let startedAt = RecordingFolder.startedAt(of: folder)
                 try runBlocking {
-                    try await PostProcessor(config: config, log: { print("  \($0)") })
+                    try await PostProcessor(config: config, language: languageOverride,
+                                            log: { print("  \($0)") })
                         .process(folder: folder, startedAt: startedAt)
                 }
                 print("done: \(folder.path)")

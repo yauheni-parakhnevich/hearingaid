@@ -17,4 +17,29 @@ func configTests() {
         let data = try JSONEncoder().encode(c)
         expectEqual(try JSONDecoder().decode(Config.self, from: data), c)
     }
+
+    suite("Config decoding an older file") {
+        // Every config.json on disk predates `multilingualModel`. Decoding must
+        // fill it in, not fail — `Config.load()` swallows a decode error and
+        // returns `.default`, which would silently reset every other setting.
+        let older = """
+        {
+          "baseDir": "~/Meetings",
+          "whisperBinary": "/opt/whisper/whisper-cli",
+          "whisperModel": "/opt/whisper/ggml-base.en.bin",
+          "language": "en",
+          "audioFormat": "m4a"
+        }
+        """
+        let c = try JSONDecoder().decode(Config.self, from: Data(older.utf8))
+        expectEqual(c.baseDir, "~/Meetings", "existing settings survive")
+        expectEqual(c.language, "en", "existing settings survive")
+        expectEqual(c.multilingualModel, Config.default.multilingualModel,
+                    "missing key falls back to the default")
+
+        expect(Config.default.multilingualModel.hasSuffix("ggml-large-v3-turbo.bin"),
+               "multilingual default is the turbo model, got \(Config.default.multilingualModel)")
+        expect(!Config.default.multilingualModel.contains(".en."),
+               "multilingual default must not be an English-only model")
+    }
 }
