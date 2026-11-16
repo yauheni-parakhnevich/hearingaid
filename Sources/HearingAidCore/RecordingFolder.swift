@@ -4,8 +4,40 @@ import Foundation
 /// `RecordingSession` because `process` needs the inverse mapping (name → date)
 /// and the completeness checks without touching capture.
 public enum RecordingFolder {
-    /// The two tracks every recording holds, in transcript order.
-    public static let tags = ["you", "others"]
+    /// Which tracks a recording holds. A mic-only recording hears the whole
+    /// room, so its one track is `room`, not `you` — and the file name alone
+    /// records the mode, which is what lets `process` recover it later.
+    public enum Layout: Equatable, Sendable {
+        case dual, room
+
+        /// The layout's tracks, in transcript order.
+        public var tags: [String] {
+            switch self {
+            case .dual: return ["you", "others"]
+            case .room: return ["room"]
+            }
+        }
+    }
+
+    private static let allTags = Layout.dual.tags + Layout.room.tags
+
+    /// A raw wav or archived m4a exists for `tag`. Intermediates don't count.
+    private static func hasTrack(_ folder: URL, _ tag: String) -> Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: folder.appendingPathComponent("\(tag).raw.wav").path)
+            || fm.fileExists(atPath: folder.appendingPathComponent("\(tag).m4a").path)
+    }
+
+    /// `.room` when a room track exists, `.dual` otherwise. Deliberately not
+    /// inferred from a missing `others` track: that would turn a failed system
+    /// capture into a silently one-sided transcript.
+    public static func layout(of folder: URL) throws -> Layout {
+        guard hasTrack(folder, "room") else { return .dual }
+        if Layout.dual.tags.contains(where: { hasTrack(folder, $0) }) {
+            throw PostProcessorError.mixedLayout(folder.path)
+        }
+        return .room
+    }
 
     private static var stampFormatter: DateFormatter {
         let f = DateFormatter()
@@ -46,11 +78,7 @@ public enum RecordingFolder {
     /// `.16k.wav` files don't count — they're derived, and a folder holding
     /// only those has nothing to recover.
     public static func hasAudio(_ folder: URL) -> Bool {
-        let fm = FileManager.default
-        return tags.contains { tag in
-            fm.fileExists(atPath: folder.appendingPathComponent("\(tag).raw.wav").path)
-                || fm.fileExists(atPath: folder.appendingPathComponent("\(tag).m4a").path)
-        }
+        allTags.contains { hasTrack(folder, $0) }
     }
 
     /// A folder that holds audio but never produced a transcript.

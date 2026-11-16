@@ -69,4 +69,44 @@ func recordingFolderTests() {
         let found = try RecordingFolder.scanIncomplete(baseDir: base).map(\.lastPathComponent)
         expectEqual(found, ["2026-08-06_11-03-52", "2026-08-10_14-33-27"])
     }
+
+    suite("RecordingFolder.layout") {
+        let base = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        expectEqual(RecordingFolder.Layout.dual.tags, ["you", "others"])
+        expectEqual(RecordingFolder.Layout.room.tags, ["room"])
+
+        let dual = try makeFolder(in: base, named: "dual", files: ["you.raw.wav", "others.raw.wav"])
+        expectEqual(try RecordingFolder.layout(of: dual), .dual)
+
+        let empty = try makeFolder(in: base, named: "empty", files: [])
+        expectEqual(try RecordingFolder.layout(of: empty), .dual,
+                    "no room track → dual, so a missing track still fails loudly")
+
+        let roomRaw = try makeFolder(in: base, named: "roomRaw", files: ["room.raw.wav"])
+        expectEqual(try RecordingFolder.layout(of: roomRaw), .room)
+
+        let roomM4a = try makeFolder(in: base, named: "roomM4a", files: ["room.m4a"])
+        expectEqual(try RecordingFolder.layout(of: roomM4a), .room)
+
+        let mixed = try makeFolder(in: base, named: "mixed", files: ["room.m4a", "you.m4a"])
+        var threw = false
+        do { _ = try RecordingFolder.layout(of: mixed) } catch PostProcessorError.mixedLayout {
+            threw = true
+        }
+        expect(threw, "room + you files is ambiguous and must throw mixedLayout")
+    }
+
+    suite("RecordingFolder.isIncomplete mic-only") {
+        let base = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let raw = try makeFolder(in: base, named: "a", files: ["room.raw.wav"])
+        expect(RecordingFolder.hasAudio(raw), "room.raw.wav is audio")
+        expect(RecordingFolder.isIncomplete(raw), "crashed mic-only recording is picked up")
+
+        let done = try makeFolder(in: base, named: "b", files: ["room.m4a", "transcript.md"])
+        expect(!RecordingFolder.isIncomplete(done), "finished mic-only recording")
+    }
 }

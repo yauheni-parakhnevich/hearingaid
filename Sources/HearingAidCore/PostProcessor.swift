@@ -5,6 +5,7 @@ public enum PostProcessorError: Error, CustomStringConvertible {
     case noAudio(String)
     case invalidLanguage(String)
     case multilingualModelMissing(String)
+    case mixedLayout(String)
 
     public var description: String {
         switch self {
@@ -12,6 +13,9 @@ public enum PostProcessorError: Error, CustomStringConvertible {
         case .invalidLanguage(let code):
             return "not a whisper language code: \(code.debugDescription) "
                 + "— expected two or three letters, e.g. ru, en, de"
+        case .mixedLayout(let path):
+            return "\(path) holds both a mic-only track (room.*) and dual-track audio "
+                + "(you.* / others.*) — move one set out and re-run"
         case .multilingualModelMissing(let path):
             return "no multilingual model at \(path) — the default model is "
                 + "English-only and would transcribe the audio as English. Get one with: "
@@ -90,7 +94,7 @@ public struct PostProcessor {
     /// `process` is for, so this runs before anything reads the audio.
     @discardableResult
     public static func repairUnfinalizedAudio(folder: URL) throws -> [String] {
-        try RecordingFolder.tags.filter { tag in
+        try RecordingFolder.Layout.dual.tags.filter { tag in
             guard case .raw(let raw) = resolveSource(folder: folder, tag: tag) else { return false }
             return try WavRepair.repairIfUnfinalized(url: raw) != nil
         }
@@ -158,7 +162,7 @@ public struct PostProcessor {
         var sources: [String: Source] = [:]
         var segments: [String: [Segment]] = [:]
 
-        for tag in RecordingFolder.tags {
+        for tag in RecordingFolder.Layout.dual.tags {
             guard let source = PostProcessor.resolveSource(folder: folder, tag: tag) else {
                 throw PostProcessorError.noAudio(tag)
             }
@@ -178,7 +182,7 @@ public struct PostProcessor {
         try writeMeta(folder: folder, startedAt: startedAt)
 
         // Only raw sources need archiving — an m4a source is already the archive.
-        for tag in RecordingFolder.tags {
+        for tag in RecordingFolder.Layout.dual.tags {
             guard case .raw(let raw) = sources[tag] else { continue }
             log("archiving \(tag).m4a")
             try await AudioProcessing.encodeM4A(
