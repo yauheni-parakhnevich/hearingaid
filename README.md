@@ -64,13 +64,25 @@ Two prompts, both on first `start`:
   Audio Recording. Requested through the private TCC SPI, since Core Audio
   gives no error when the tap is unauthorized.
 
+`start --mic-only` needs only the Microphone permission.
+
 ## Usage
 
 ```sh
 hearingaid start                 # begin recording
+hearingaid start --mic-only      # microphone only, for in-person meetings
 hearingaid status                # "recording 143s" or "idle"
 hearingaid stop                  # stop, transcribe, merge, archive
 hearingaid uninstall             # remove the launchd agent
+```
+
+`--mic-only` skips system audio. The single track is saved as `room`, not
+`you` — the mic hears everyone in the room — and the transcript has no speaker
+labels:
+
+```markdown
+**[00:00:03]** morning everyone
+**[00:00:06]** let's start with the budget
 ```
 
 `stop` blocks until the transcript is written — whisper takes minutes on a long
@@ -111,6 +123,9 @@ than replacing it. Needs explicit folders.
 ├── transcript.md
 └── meta.json         # start time, model and language actually used
 ```
+
+A mic-only recording holds `room.m4a` instead of `you.m4a` + `others.m4a`;
+`meta.json` lists the tracks under `"tracks"`.
 
 `transcript.md` interleaves both tracks in timestamp order:
 
@@ -176,4 +191,4 @@ Notable pieces in `HearingAidCore`:
   the common transient-format case, but not all of them.
 - One recording at a time. `start` while recording is rejected.
 - Speaker labels are per-track, not per-person: everyone on the far end of the
-  call is `Others`.
+  call is `Others`. A mic-only recording has no labels at all.
