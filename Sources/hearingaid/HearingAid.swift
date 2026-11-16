@@ -33,7 +33,7 @@ final class DaemonState: @unchecked Sendable {
     func handle(_ cmd: Command) -> Reply {
         lock.lock(); defer { lock.unlock() }
         switch cmd {
-        case .start:
+        case .start, .startMicOnly:
             guard session == nil else { return Reply(ok: false, state: "recording", message: "already recording") }
             if !HearingAidCore.SystemAudioPermission.isAuthorized {
                 HearingAidCore.SystemAudioPermission.request()

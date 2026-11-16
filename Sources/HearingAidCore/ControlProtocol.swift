@@ -1,6 +1,6 @@
 import Foundation
 
-public enum Command: String, Codable { case start, stop, status }
+public enum Command: String, Codable { case start, startMicOnly, stop, status }
 
 public struct Reply: Codable, Equatable {
     public var ok: Bool

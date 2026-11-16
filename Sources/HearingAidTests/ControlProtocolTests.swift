@@ -6,6 +6,11 @@ func controlProtocolTests() {
         let data = try Wire.encode(Command.start)
         expect(data.last == UInt8(ascii: "\n"), "command encodes with trailing newline")
         expectEqual(try Wire.decode(Command.self, from: data), .start)
+        let micOnly = try Wire.encode(Command.startMicOnly)
+        expectEqual(try Wire.decode(Command.self, from: micOnly), .startMicOnly,
+                    "mic-only start round-trips")
+        expectEqual(String(decoding: micOnly, as: UTF8.self), "\"startMicOnly\"\n",
+                    "wire form is the bare case name")
 
         let r = Reply(ok: true, state: "recording", message: "started")
         let d2 = try Wire.encode(r)
