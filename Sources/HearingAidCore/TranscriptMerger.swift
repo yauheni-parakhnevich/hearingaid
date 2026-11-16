@@ -12,4 +12,14 @@ public enum TranscriptMerger {
         }
         return lines.joined(separator: "\n")
     }
+
+    /// One track with no speaker attribution — a mic-only recording hears the
+    /// whole room, so a label would claim more than the audio can tell.
+    public static func unlabeled(_ segments: [Segment], header: String) -> String {
+        var lines = ["# \(header)", ""]
+        for s in segments.sorted(by: { $0.start < $1.start }) {
+            lines.append("**[\(formatClock(s.start))]** \(s.text)")
+        }
+        return lines.joined(separator: "\n")
+    }
 }

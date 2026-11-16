@@ -19,4 +19,21 @@ func transcriptMergerTests() {
         expect(md2.contains("**[00:00:02] You:** A\n**[00:00:05] Others:** B\n**[00:00:08] You:** C"),
                "interleave by start")
     }
+
+    suite("TranscriptMerger.unlabeled") {
+        // Out of order on purpose: output must be sorted by start.
+        let room = [Segment(start: 6, end: 8, text: "let's start with the budget"),
+                    Segment(start: 3, end: 5, text: "morning everyone")]
+        let md = TranscriptMerger.unlabeled(room, header: "Recording — 2026-11-16 10:00")
+        let expected = """
+        # Recording — 2026-11-16 10:00
+
+        **[00:00:03]** morning everyone
+        **[00:00:06]** let's start with the budget
+        """
+        expectEqual(md, expected)
+
+        expectEqual(TranscriptMerger.unlabeled([], header: "H"), "# H\n",
+                    "no segments leaves just the header block")
+    }
 }
