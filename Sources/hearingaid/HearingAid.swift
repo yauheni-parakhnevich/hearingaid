@@ -34,8 +34,10 @@ final class DaemonState: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         switch cmd {
         case .start, .startMicOnly:
+            let micOnly = cmd == .startMicOnly
             guard session == nil else { return Reply(ok: false, state: "recording", message: "already recording") }
-            if !HearingAidCore.SystemAudioPermission.isAuthorized {
+            // Mic-only never touches system audio, so it never needs that permission.
+            if !micOnly && !HearingAidCore.SystemAudioPermission.isAuthorized {
                 HearingAidCore.SystemAudioPermission.request()
                 guard HearingAidCore.SystemAudioPermission.isAuthorized else {
                     return Reply(ok: false, state: "idle",
@@ -43,10 +45,12 @@ final class DaemonState: @unchecked Sendable {
                 }
             }
             do {
-                let s = try RecordingSession(config: config, now: Date())
+                let s = try RecordingSession(config: config, now: Date(), micOnly: micOnly)
                 try s.start()
                 session = s
-                return Reply(ok: true, state: "recording", message: "started", folder: s.folder.path)
+                return Reply(ok: true, state: "recording",
+                             message: micOnly ? "started (mic only)" : "started",
+                             folder: s.folder.path)
             } catch {
                 return Reply(ok: false, state: "idle", message: "start failed: \(error)")
             }
@@ -63,7 +67,8 @@ final class DaemonState: @unchecked Sendable {
         case .status:
             if let s = session {
                 let elapsed = Int(Date().timeIntervalSince(s.startedAt))
-                return Reply(ok: true, state: "recording", message: "recording \(elapsed)s",
+                return Reply(ok: true, state: "recording",
+                             message: "recording \(elapsed)s\(s.micOnly ? " (mic only)" : "")",
                              folder: s.folder.path)
             }
             return Reply(ok: true, state: "idle", message: "idle")
@@ -112,7 +117,10 @@ private func clientSend(_ cmd: Command) throws {
 }
 
 struct Start: ParsableCommand {
-    func run() throws { try clientSend(.start) }
+    @Flag(name: .long, help: "Record the microphone only, for in-person meetings. Skips system audio and its permission; the transcript has no speaker labels.")
+    var micOnly = false
+
+    func run() throws { try clientSend(micOnly ? .startMicOnly : .start) }
 }
 struct Stop: ParsableCommand {
     func run() throws { try clientSend(.stop) }
