@@ -94,7 +94,7 @@ public struct PostProcessor {
     /// `process` is for, so this runs before anything reads the audio.
     @discardableResult
     public static func repairUnfinalizedAudio(folder: URL) throws -> [String] {
-        try RecordingFolder.Layout.dual.tags.filter { tag in
+        try RecordingFolder.layout(of: folder).tags.filter { tag in
             guard case .raw(let raw) = resolveSource(folder: folder, tag: tag) else { return false }
             return try WavRepair.repairIfUnfinalized(url: raw) != nil
         }
@@ -149,10 +149,24 @@ public struct PostProcessor {
         return language.map { "\(base) (\($0))" } ?? base
     }
 
-    /// Transcribes both tracks, writes `transcript.md` and `meta.json`, then
+    /// Transcript text for a layout. Pure, so the one place the two layouts
+    /// differ in output is testable without running whisper.
+    public static func render(layout: RecordingFolder.Layout,
+                              segments: [String: [Segment]], header: String) -> String {
+        switch layout {
+        case .dual:
+            return TranscriptMerger.merge(you: segments["you"] ?? [],
+                                          others: segments["others"] ?? [], header: header)
+        case .room:
+            return TranscriptMerger.unlabeled(segments["room"] ?? [], header: header)
+        }
+    }
+
+    /// Transcribes the folder's tracks, writes `transcript.md` and `meta.json`, then
     /// archives raw audio to m4a. Safe to re-run: every step either reuses
     /// provably-complete intermediates or regenerates them.
     public func process(folder: URL, startedAt: Date) async throws {
+        let layout = try RecordingFolder.layout(of: folder)
         for tag in try PostProcessor.repairUnfinalizedAudio(folder: folder) {
             log("\(tag): recovered an unfinalized wav header — capture was killed mid-recording")
         }
@@ -162,7 +176,7 @@ public struct PostProcessor {
         var sources: [String: Source] = [:]
         var segments: [String: [Segment]] = [:]
 
-        for tag in RecordingFolder.Layout.dual.tags {
+        for tag in layout.tags {
             guard let source = PostProcessor.resolveSource(folder: folder, tag: tag) else {
                 throw PostProcessorError.noAudio(tag)
             }
@@ -172,17 +186,16 @@ public struct PostProcessor {
         }
 
         let header = PostProcessor.header(startedAt: startedAt, language: language)
-        let md = TranscriptMerger.merge(you: segments["you"] ?? [],
-                                        others: segments["others"] ?? [], header: header)
+        let md = PostProcessor.render(layout: layout, segments: segments, header: header)
         let name = PostProcessor.transcriptName(language: language)
         try md.write(to: folder.appendingPathComponent(name),
                      atomically: true, encoding: .utf8)
         log("wrote \(name)")
 
-        try writeMeta(folder: folder, startedAt: startedAt)
+        try writeMeta(folder: folder, startedAt: startedAt, layout: layout)
 
         // Only raw sources need archiving — an m4a source is already the archive.
-        for tag in RecordingFolder.Layout.dual.tags {
+        for tag in layout.tags {
             guard case .raw(let raw) = sources[tag] else { continue }
             log("archiving \(tag).m4a")
             try await AudioProcessing.encodeM4A(
@@ -215,7 +228,7 @@ public struct PostProcessor {
         return segs
     }
 
-    private func writeMeta(folder: URL, startedAt: Date) throws {
+    private func writeMeta(folder: URL, startedAt: Date, layout: RecordingFolder.Layout) throws {
         // Records what the run actually used, not what the config holds — the
         // two differ whenever a language override swapped the model.
         let used = PostProcessor.effectiveConfig(config, language: language)
@@ -223,6 +236,7 @@ public struct PostProcessor {
             "start": ISO8601DateFormatter().string(from: startedAt),
             "model": used.whisperModel,
             "language": used.language,
+            "tracks": layout.tags,
         ]
         let data = try JSONSerialization.data(withJSONObject: meta,
                                               options: [.prettyPrinted, .sortedKeys])

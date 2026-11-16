@@ -157,4 +157,37 @@ func postProcessorTests() {
                    "error tells the user how to get the model, got \(error)")
         }
     }
+
+    suite("PostProcessor.render") {
+        let segs: [String: [Segment]] = [
+            "room": [Segment(start: 4, end: 5, text: "second"),
+                     Segment(start: 1, end: 2, text: "first")],
+        ]
+        expectEqual(PostProcessor.render(layout: .room, segments: segs, header: "H"),
+                    "# H\n\n**[00:00:01]** first\n**[00:00:04]** second",
+                    "room layout renders unlabelled, in start order")
+
+        let you = [Segment(start: 0, end: 1, text: "hi")]
+        let others = [Segment(start: 2, end: 3, text: "hello")]
+        expectEqual(PostProcessor.render(layout: .dual,
+                                         segments: ["you": you, "others": others], header: "H"),
+                    TranscriptMerger.merge(you: you, others: others, header: "H"),
+                    "dual layout is exactly the existing merge")
+    }
+
+    suite("PostProcessor.repairUnfinalizedAudio mic-only") {
+        let base = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let folder = base.appendingPathComponent("2026-11-16_10-00-00", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let room = folder.appendingPathComponent("room.raw.wav")
+        try writeSilentWav(room, seconds: 2, sampleRate: 48000)
+        try unfinalizeWav(room)
+
+        expectEqual(try PostProcessor.repairUnfinalizedAudio(folder: folder), ["room"])
+        let d = PostProcessor.duration(of: room)
+        expect(d != nil && abs(d! - 2) < 0.01,
+               "room.raw.wav readable again, got \(String(describing: d))")
+    }
 }
