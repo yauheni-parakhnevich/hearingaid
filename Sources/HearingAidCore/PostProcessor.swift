@@ -285,7 +285,10 @@ public struct PostProcessor {
         ]
         if detectionRan {
             meta["detectedLanguage"] = detected.map {
-                ["code": $0.code, "confidence": ($0.confidence * 100).rounded() / 100] as [String: Any]
+                // A Double serializes as 0.93999999999999995; a decimal as 0.94.
+                ["code": $0.code,
+                 "confidence": NSDecimalNumber(string: String(format: "%.2f", $0.confidence))]
+                    as [String: Any]
             } ?? ["code": NSNull()]
         }
         let data = try JSONSerialization.data(withJSONObject: meta,

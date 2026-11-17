@@ -99,7 +99,15 @@ public struct LanguageDetector {
                         results.append(r)
                     }
                 } catch {
-                    log("language detection: \(wav.lastPathComponent) at \(Int(start))s failed: \(error)")
+                    // whisperFailed carries all of whisper's stderr — hundreds of
+                    // model-load lines — so log only the exit status for it.
+                    let reason: String
+                    if case TranscriberError.whisperFailed(let status, _) = error {
+                        reason = "whisper exited \(status)"
+                    } else {
+                        reason = "\(error)"
+                    }
+                    log("language detection: \(wav.lastPathComponent) at \(Int(start))s failed: \(reason)")
                 }
                 try? fm.removeItem(at: window)
             }
