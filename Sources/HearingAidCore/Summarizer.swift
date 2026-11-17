@@ -1,0 +1,115 @@
+import Foundation
+
+public enum SummarizerError: Error, CustomStringConvertible {
+    case noTranscript(String)
+    case claudeFailed(Int32, String)
+    case emptySummary
+
+    public var description: String {
+        switch self {
+        case .noTranscript(let path): return "no transcript.md in \(path)"
+        case .claudeFailed(let status, let tail): return "claude exited \(status): \(tail)"
+        case .emptySummary: return "claude returned an empty summary"
+        }
+    }
+}
+
+/// Turns a recording's `transcript.md` into an English meeting note,
+/// `summary.md`, by running `claude -p`. The only step that sends anything off
+/// the machine, so it is kept apart from capture and transcription and never
+/// allowed to fail them.
+public struct Summarizer {
+    public static let summaryName = "summary.md"
+
+    /// System prompt. The structure mirrors the user's hand-written meeting
+    /// notes; the transcript itself arrives on stdin.
+    public static let prompt = """
+    You turn a meeting log into a meeting note.
+
+    Always write in English, whatever language the meeting was held in.
+
+    The input starts with a header line `# Recording — YYYY-MM-DD HH:MM`; take \
+    the meeting date from it. Each following line is one utterance, labelled \
+    `You` or `Others`. `You` is the author of the note; `Others` is everyone \
+    else in the meeting. Refer to people by their role (the team, the coach, \
+    the client, the author) and by name only where the conversation names them. \
+    Never use the labels `You` or `Others`.
+
+    Output only the markdown note, with no preamble, in exactly this structure. \
+    Omit any section that would be empty.
+
+    # <a short title naming the meeting's main topic>
+    ## Meeting Date: YYYY-MM-DD
+
+    ## Executive Summary
+    One or two paragraphs: what the meeting was about, what was concluded, and \
+    what happens next.
+
+    ## Summary
+    The session covered:
+    - <topic>;
+    - <topic>.
+
+    ## <Topic>
+    One section per substantive subject, in the order discussed. Use short \
+    prose and bullet lists, and put key phrases in **bold**.
+
+    ## Key Decisions / Agreements
+    - <decision>
+
+    ## Action Items
+    | Owner | Action |
+    |---|---|
+    | <owner> | <action> |
+
+    ## Risks / Dependencies
+    - **<short label>:** <explanation>
+
+    ## Open Questions
+    - <question>
+
+    Never mention transcripts, transcription, recordings, audio, speech \
+    recognition, or the quality of the source material. Silently ignore filler, \
+    garbled fragments, and repeated or nonsensical phrases such as subtitle \
+    credits. Do not invent facts, owners, or dates the conversation does not \
+    support; when an owner is not clear, use the most specific role that is.
+    """
+
+    /// The `claude` command line, minus the binary. Every flag here keeps the
+    /// run hermetic from the user's own Claude Code setup: no user hooks or
+    /// plugins (`--setting-sources project` from an empty directory), no MCP
+    /// servers, no tools, no saved session, and our prompt instead of the default.
+    public static func arguments(model: String) -> [String] {
+        ["-p", "--model", model,
+         "--setting-sources", "project",
+         "--strict-mcp-config",
+         "--tools", "",
+         "--no-session-persistence",
+         "--system-prompt", prompt]
+    }
+
+    /// Finished recordings under `baseDir` that still need a summary: they have
+    /// `transcript.md` and, unless `force`, no `summary.md`. The folder being
+    /// recorded into (`active`) is never included. Sorted by name, i.e. by date.
+    public static func targets(baseDir: URL, active: String?, force: Bool) throws -> [URL] {
+        let fm = FileManager.default
+        let activePath = active.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+        return try fm.contentsOfDirectory(at: baseDir, includingPropertiesForKeys: [.isDirectoryKey],
+                                          options: [.skipsHiddenFiles])
+            .filter { folder in
+                guard folder.standardizedFileURL.path != activePath else { return false }
+                guard fm.fileExists(atPath: folder.appendingPathComponent("transcript.md").path)
+                else { return false }
+                return force || !fm.fileExists(atPath: folder.appendingPathComponent(summaryName).path)
+            }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    let config: Config
+    let log: (String) -> Void
+
+    public init(config: Config, log: @escaping (String) -> Void = { _ in }) {
+        self.config = config
+        self.log = log
+    }
+}
