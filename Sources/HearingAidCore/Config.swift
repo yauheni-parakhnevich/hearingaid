@@ -7,6 +7,11 @@ public struct Config: Codable, Equatable, Sendable {
     public var multilingualModel: String
     public var language: String
     public var audioFormat: String
+    /// Write an English `summary.md` with `claude -p` after each recording.
+    /// Sends the transcript to Anthropic — the one thing that leaves the machine.
+    public var summarize: Bool
+    public var claudeBinary: String
+    public var summaryModel: String
 
     public static let `default` = Config(
         baseDir: "~/Recordings",
@@ -14,7 +19,10 @@ public struct Config: Codable, Equatable, Sendable {
         whisperModel: "/Users/Yauheni_Parakhnevich/Workspace/whisper.cpp/models/ggml-base.en.bin",
         multilingualModel: "/Users/Yauheni_Parakhnevich/Workspace/whisper.cpp/models/ggml-large-v3-turbo.bin",
         language: "auto",
-        audioFormat: "m4a"
+        audioFormat: "m4a",
+        summarize: true,
+        claudeBinary: "~/.local/bin/claude",
+        summaryModel: "opus"
     )
 
     /// Fills every missing key from `.default` instead of failing. `load()`
@@ -33,20 +41,32 @@ public struct Config: Codable, Equatable, Sendable {
         multilingualModel = try value(.multilingualModel, d.multilingualModel)
         language = try value(.language, d.language)
         audioFormat = try value(.audioFormat, d.audioFormat)
+        summarize = try c.decodeIfPresent(Bool.self, forKey: .summarize) ?? d.summarize
+        claudeBinary = try value(.claudeBinary, d.claudeBinary)
+        summaryModel = try value(.summaryModel, d.summaryModel)
     }
 
     public init(baseDir: String, whisperBinary: String, whisperModel: String,
-                multilingualModel: String, language: String, audioFormat: String) {
+                multilingualModel: String, language: String, audioFormat: String,
+                summarize: Bool = true, claudeBinary: String = "~/.local/bin/claude",
+                summaryModel: String = "opus") {
         self.baseDir = baseDir
         self.whisperBinary = whisperBinary
         self.whisperModel = whisperModel
         self.multilingualModel = multilingualModel
         self.language = language
         self.audioFormat = audioFormat
+        self.summarize = summarize
+        self.claudeBinary = claudeBinary
+        self.summaryModel = summaryModel
     }
 
     public var expandedBaseDir: URL {
         URL(fileURLWithPath: (baseDir as NSString).expandingTildeInPath, isDirectory: true)
+    }
+
+    public var expandedClaudeBinary: String {
+        (claudeBinary as NSString).expandingTildeInPath
     }
 
     public static func load() -> Config {

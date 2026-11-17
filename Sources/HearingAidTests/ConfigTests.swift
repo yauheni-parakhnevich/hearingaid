@@ -42,4 +42,27 @@ func configTests() {
         expect(!Config.default.multilingualModel.contains(".en."),
                "multilingual default must not be an English-only model")
     }
+
+    suite("Config summary keys") {
+        let d = Config.default
+        expectEqual(d.summarize, true, "summaries on by default")
+        expectEqual(d.claudeBinary, "~/.local/bin/claude")
+        expectEqual(d.summaryModel, "opus")
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        expectEqual(d.expandedClaudeBinary, home + "/.local/bin/claude")
+
+        // A config.json written before these keys existed keeps everything else.
+        let older = #"{"baseDir": "~/Meetings", "language": "en"}"#
+        let c = try JSONDecoder().decode(Config.self, from: Data(older.utf8))
+        expectEqual(c.baseDir, "~/Meetings")
+        expectEqual(c.summarize, true)
+        expectEqual(c.summaryModel, "opus")
+
+        let off = #"{"summarize": false, "summaryModel": "sonnet"}"#
+        let o = try JSONDecoder().decode(Config.self, from: Data(off.utf8))
+        expectEqual(o.summarize, false, "summarize: false is honoured")
+        expectEqual(o.summaryModel, "sonnet")
+        expectEqual(try JSONDecoder().decode(Config.self, from: try JSONEncoder().encode(o)), o,
+                    "round-trips")
+    }
 }
