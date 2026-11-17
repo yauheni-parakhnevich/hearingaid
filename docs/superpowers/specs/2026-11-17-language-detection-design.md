@@ -47,8 +47,8 @@ audio by us, not selected with `-ot`.
 
 1. **Windows.** For each track's 16 kHz wav of duration `d` seconds:
    `d <= 30` → one window starting at 0 covering the whole track. Otherwise
-   starts at `f × d` for `f` in `0.1, 0.3, 0.5, 0.7, 0.9`, each clamped to
-   `d − 30`, duplicates removed, each 30 s long.
+   starts at `f × d` for `f` in `0.1, 0.3, 0.5, 0.7, 0.9`, floored to whole
+   seconds, each clamped to `d − 30`, duplicates removed, each 30 s long.
 2. **Detect.** For each window: write it to a temp wav, run
    `whisper-cli -m <multilingualModel> -l auto -dl -f <window>`, parse the
    `auto-detected language: <code> (p = <float>)` line. A window whose run
@@ -95,7 +95,8 @@ format; clamps at end of file.
 - `meta.json`: `model` and `language` record the config actually used (as
   today). When detection ran, also `"detectedLanguage"`:
   `{"code": "ru", "confidence": 0.94}`, or `{"code": null}` when nothing was
-  confident. Absent when detection was skipped.
+  confident — including when the multilingual model is missing. Absent when an
+  explicit language skipped detection.
 
 Applies equally to the end of a live session, `process` recovery, and both
 layouts (dual, room).
