@@ -31,10 +31,11 @@ deleted.
 - Swift 6.0 toolchain — Command Line Tools is enough, Xcode is not required
 - whisper.cpp, built, plus at least one model
 
-The default config expects an English-only model (`ggml-base.en.bin`). The
-`--language` flag additionally needs a multilingual model
-(`ggml-large-v3-turbo.bin`); an `.en` model would silently transcribe other
-languages as English.
+The default config expects an English-only model (`ggml-base.en.bin`) plus a
+multilingual model (`ggml-large-v3-turbo.bin`), used for language detection,
+non-English recordings, and the `--language` flag. Without the multilingual
+model everything is transcribed as English — an `.en` model silently turns
+other languages into English.
 
 ## Build and install
 
@@ -103,6 +104,19 @@ hearingaid process ~/Recordings/2026-09-04_14-04-30
 It repairs wav headers that were never finalized, reuses intermediate files
 only when they provably cover the whole source, and skips the folder that is
 being recorded into right now.
+
+### Language detection
+
+With `"language": "auto"` (the default), each recording's language is detected
+before transcription. Up to five 30-second windows are sampled from each track
+and checked with the multilingual model; answers below 50% confidence (silence
+lands around 35%) are ignored, and the language with the most confidence
+overall wins. English stays on the fast `.en` model; anything else is
+transcribed with the multilingual model in that language. If nothing is
+confident, or the multilingual model is missing, it falls back to English.
+
+Detection adds roughly 15–20 seconds. `meta.json` records the result under
+`detectedLanguage`. Set `language` to a code such as `"en"` to skip it.
 
 ### Transcribing in another language
 
