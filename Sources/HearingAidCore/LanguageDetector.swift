@@ -66,4 +66,69 @@ public struct LanguageDetector {
         self.config = config
         self.log = log
     }
+
+    /// Samples windows from every wav, asks whisper for each one's language,
+    /// and votes. Never throws: any failure only costs that window's vote, and
+    /// `nil` sends the caller down the English path it took before detection.
+    public func detect(wavs: [URL]) -> Detection? {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: config.multilingualModel) else {
+            log("language detection skipped: no multilingual model at \(config.multilingualModel)")
+            return nil
+        }
+        let dir = fm.temporaryDirectory
+            .appendingPathComponent("hearingaid-lang-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            log("language detection skipped: \(error)")
+            return nil
+        }
+        defer { try? fm.removeItem(at: dir) }
+
+        var results: [Detection] = []
+        for (i, wav) in wavs.enumerated() {
+            guard let duration = PostProcessor.duration(of: wav) else { continue }
+            for (j, start) in LanguageDetector.windowStarts(duration: duration).enumerated() {
+                let window = dir.appendingPathComponent("\(i)-\(j).wav")
+                do {
+                    try AudioProcessing.extractWindow(source: wav, start: start,
+                                                      seconds: LanguageDetector.windowSeconds,
+                                                      dest: window)
+                    if let r = LanguageDetector.parse(stderr: try runDetect(window)) {
+                        results.append(r)
+                    }
+                } catch {
+                    log("language detection: \(wav.lastPathComponent) at \(Int(start))s failed: \(error)")
+                }
+                try? fm.removeItem(at: window)
+            }
+        }
+        return LanguageDetector.decide(results)
+    }
+
+    /// One `whisper-cli -dl` call; returns its stderr. stderr goes to a temp
+    /// file rather than a Pipe for the same reason as in `Transcriber`.
+    private func runDetect(_ wav: URL) throws -> String {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: config.whisperBinary)
+        proc.arguments = ["-m", config.multilingualModel, "-l", "auto", "-dl", "-f", wav.path]
+        let errLog = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hearingaid-dl-\(UUID().uuidString).log")
+        FileManager.default.createFile(atPath: errLog.path, contents: nil)
+        let errHandle = try FileHandle(forWritingTo: errLog)
+        defer {
+            try? errHandle.close()
+            try? FileManager.default.removeItem(at: errLog)
+        }
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = errHandle
+        try proc.run()
+        proc.waitUntilExit()
+        let text = (try? String(contentsOf: errLog, encoding: .utf8)) ?? ""
+        guard proc.terminationStatus == 0 else {
+            throw TranscriberError.whisperFailed(proc.terminationStatus, text)
+        }
+        return text
+    }
 }
