@@ -190,4 +190,21 @@ func postProcessorTests() {
         expect(d != nil && abs(d! - 2) < 0.01,
                "room.raw.wav readable again, got \(String(describing: d))")
     }
+
+    suite("PostProcessor.detectedConfig") {
+        let c = Config.default
+        let none = PostProcessor.detectedConfig(c, detected: nil)
+        expectEqual(none.whisperModel, c.whisperModel, "nothing detected → English model")
+        expectEqual(none.language, "en")
+
+        let en = PostProcessor.detectedConfig(
+            c, detected: LanguageDetector.Detection(code: "en", confidence: 0.9))
+        expectEqual(en.whisperModel, c.whisperModel, "English stays on the fast .en model")
+        expectEqual(en.language, "en")
+
+        let ru = PostProcessor.detectedConfig(
+            c, detected: LanguageDetector.Detection(code: "ru", confidence: 0.9))
+        expectEqual(ru.whisperModel, c.multilingualModel, "other languages need the multilingual model")
+        expectEqual(ru.language, "ru")
+    }
 }

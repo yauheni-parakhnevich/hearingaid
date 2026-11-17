@@ -143,6 +143,19 @@ public struct PostProcessor {
         return c
     }
 
+    /// The config a detection result calls for. English — or no confident
+    /// answer — keeps the fast `.en` model; anything else gets the
+    /// multilingual model in that language, exactly as a `--language` override.
+    public static func detectedConfig(_ config: Config,
+                                      detected: LanguageDetector.Detection?) -> Config {
+        guard let detected, detected.code != "en" else {
+            var c = config
+            c.language = "en"
+            return c
+        }
+        return effectiveConfig(config, language: detected.code)
+    }
+
     /// Transcript title. A variant run says which language produced it.
     public static func header(startedAt: Date, language: String?) -> String {
         let base = "Recording — " + RecordingFolder.headerStamp(startedAt)
@@ -171,18 +184,43 @@ public struct PostProcessor {
             log("\(tag): recovered an unfinalized wav header — capture was killed mid-recording")
         }
 
-        let transcriber = Transcriber(
-            config: PostProcessor.effectiveConfig(config, language: language))
+        // Phase 1: every track's 16 kHz wav — detection needs them all before
+        // any transcription starts.
         var sources: [String: Source] = [:]
-        var segments: [String: [Segment]] = [:]
-
+        var wavs16: [String: URL] = [:]
         for tag in layout.tags {
             guard let source = PostProcessor.resolveSource(folder: folder, tag: tag) else {
                 throw PostProcessorError.noAudio(tag)
             }
             sources[tag] = source
-            segments[tag] = try transcribe(folder: folder, tag: tag,
-                                           source: source, transcriber: transcriber)
+            wavs16[tag] = try prepare16k(folder: folder, tag: tag, source: source)
+        }
+
+        // Phase 2: the language. Only when nothing chose one explicitly.
+        let detectionRan = language == nil && config.language == "auto"
+        var detected: LanguageDetector.Detection?
+        let used: Config
+        if detectionRan {
+            log("detecting language")
+            detected = LanguageDetector(config: config, log: log)
+                .detect(wavs: layout.tags.compactMap { wavs16[$0] })
+            if let detected {
+                log("language: \(detected.code) (confidence "
+                    + String(format: "%.2f", detected.confidence) + ")")
+            } else {
+                log("language: none detected — transcribing as English")
+            }
+            used = PostProcessor.detectedConfig(config, detected: detected)
+        } else {
+            used = PostProcessor.effectiveConfig(config, language: language)
+        }
+
+        // Phase 3: transcribe every track in that language.
+        let transcriber = Transcriber(config: used)
+        var segments: [String: [Segment]] = [:]
+        for tag in layout.tags {
+            segments[tag] = try transcribe(folder: folder, tag: tag, wav16: wavs16[tag]!,
+                                           transcriber: transcriber)
         }
 
         let header = PostProcessor.header(startedAt: startedAt, language: language)
@@ -192,7 +230,8 @@ public struct PostProcessor {
                      atomically: true, encoding: .utf8)
         log("wrote \(name)")
 
-        try writeMeta(folder: folder, startedAt: startedAt, layout: layout)
+        try writeMeta(folder: folder, startedAt: startedAt, layout: layout, used: used,
+                      detectionRan: detectionRan, detected: detected)
 
         // Only raw sources need archiving — an m4a source is already the archive.
         for tag in layout.tags {
@@ -204,8 +243,9 @@ public struct PostProcessor {
         }
     }
 
-    private func transcribe(folder: URL, tag: String, source: Source,
-                            transcriber: Transcriber) throws -> [Segment] {
+    /// The track's 16 kHz whisper input: reused when an earlier run left a
+    /// complete one, regenerated otherwise.
+    private func prepare16k(folder: URL, tag: String, source: Source) throws -> URL {
         let wav16 = folder.appendingPathComponent("\(tag).16k.wav")
         if PostProcessor.isUsable16k(wav16, matching: source.url) {
             log("\(tag): reusing \(wav16.lastPathComponent)")
@@ -214,7 +254,11 @@ public struct PostProcessor {
             log("\(tag): downsampling \(source.url.lastPathComponent) → 16 kHz")
             try AudioProcessing.downsampleToWhisperWav(source: source.url, dest: wav16)
         }
+        return wav16
+    }
 
+    private func transcribe(folder: URL, tag: String, wav16: URL,
+                            transcriber: Transcriber) throws -> [Segment] {
         // A half-written JSON from a killed run would parse into a truncated
         // transcript, so it's discarded rather than trusted.
         let json = folder.appendingPathComponent("\(tag).json")
@@ -228,16 +272,22 @@ public struct PostProcessor {
         return segs
     }
 
-    private func writeMeta(folder: URL, startedAt: Date, layout: RecordingFolder.Layout) throws {
+    private func writeMeta(folder: URL, startedAt: Date, layout: RecordingFolder.Layout,
+                           used: Config, detectionRan: Bool,
+                           detected: LanguageDetector.Detection?) throws {
         // Records what the run actually used, not what the config holds — the
-        // two differ whenever a language override swapped the model.
-        let used = PostProcessor.effectiveConfig(config, language: language)
-        let meta: [String: Any] = [
+        // two differ whenever an override or a detection swapped the model.
+        var meta: [String: Any] = [
             "start": ISO8601DateFormatter().string(from: startedAt),
             "model": used.whisperModel,
             "language": used.language,
             "tracks": layout.tags,
         ]
+        if detectionRan {
+            meta["detectedLanguage"] = detected.map {
+                ["code": $0.code, "confidence": ($0.confidence * 100).rounded() / 100] as [String: Any]
+            } ?? ["code": NSNull()]
+        }
         let data = try JSONSerialization.data(withJSONObject: meta,
                                               options: [.prettyPrinted, .sortedKeys])
         try data.write(to: folder.appendingPathComponent(
