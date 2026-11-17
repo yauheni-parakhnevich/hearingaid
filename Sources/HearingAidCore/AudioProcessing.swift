@@ -36,6 +36,36 @@ public enum AudioProcessing {
         try dst.write(from: outBuf)
     }
 
+    /// Copies `seconds` of audio starting at `start` from a 16 kHz whisper wav
+    /// into `dest`, clamped at end of file. Language detection needs this
+    /// because `whisper-cli -dl` ignores `-ot` and always reads the first 30 s.
+    public static func extractWindow(source: URL, start: Double, seconds: Double,
+                                     dest: URL) throws {
+        // Int16 interleaved on both sides, for the reason given in
+        // downsampleToWhisperWav: a mismatched processingFormat crashes the writer.
+        let src = try AVAudioFile(forReading: source, commonFormat: .pcmFormatInt16,
+                                  interleaved: true)
+        let format = src.processingFormat
+        let rate = format.sampleRate
+        let first = min(AVAudioFramePosition(start * rate), src.length)
+        let count = AVAudioFrameCount(min(AVAudioFramePosition(seconds * rate),
+                                          src.length - first))
+        let dst = try AVAudioFile(forWriting: dest, settings: format.settings,
+                                  commonFormat: .pcmFormatInt16, interleaved: true)
+        guard count > 0 else { return }
+        src.framePosition = first
+        // AVAudioFile.read can return fewer frames than asked for (it stops at an
+        // internal packet boundary after a seek), so keep reading until filled.
+        let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count)!
+        var remaining = count
+        while remaining > 0 {
+            try src.read(into: buf, frameCount: remaining)
+            if buf.frameLength == 0 { break }
+            try dst.write(from: buf)
+            remaining -= buf.frameLength
+        }
+    }
+
     /// Encode a wav to m4a/AAC for archival.
     public static func encodeM4A(source: URL, dest: URL) async throws {
         let asset = AVURLAsset(url: source)
