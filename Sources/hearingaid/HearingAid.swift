@@ -8,7 +8,7 @@ struct HearingAid: ParsableCommand {
         commandName: "hearingaid",
         abstract: "Headless meeting recorder + transcriber.",
         subcommands: [Start.self, Stop.self, Status.self, ProcessCommand.self,
-                      Install.self, Uninstall.self, Daemon.self]
+                      SummarizeCommand.self, Install.self, Uninstall.self, Daemon.self]
     )
 }
 
@@ -129,6 +129,30 @@ struct Status: ParsableCommand {
     func run() throws { try clientSend(.status) }
 }
 
+/// The folder the daemon is recording into, if any. A daemon that isn't
+/// running means nothing is active, so an unreachable socket is not an error.
+func activeFolderPath() -> String? {
+    guard let reply = try? ControlClient.send(.status, socketPath: Paths.socketPath),
+          reply.state == "recording", let folder = reply.folder else { return nil }
+    return URL(fileURLWithPath: folder).standardizedFileURL.path
+}
+
+/// Folder arguments as URLs. Missing folders and the one being recorded right
+/// now are refused outright rather than skipped, since the user named them.
+func resolveFolderArguments(_ folders: [String], active: String?) throws -> [URL] {
+    try folders.map { arg in
+        let url = URL(fileURLWithPath: (arg as NSString).expandingTildeInPath)
+            .standardizedFileURL
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw ValidationError("no such folder: \(url.path)")
+        }
+        guard url.path != active else {
+            throw ValidationError("\(url.lastPathComponent) is being recorded right now — stop first")
+        }
+        return url
+    }
+}
+
 /// Named `ProcessCommand` rather than `Process` so it doesn't shadow
 /// `Foundation.Process`, which `shell()` below relies on.
 struct ProcessCommand: ParsableCommand {
@@ -184,17 +208,28 @@ struct ProcessCommand: ParsableCommand {
         // Whisper on a long track runs for minutes, so this stays in the CLI
         // process: routing it through the daemon would hold its lock and hang
         // `status` and `start` for the duration.
+        let languageCode = languageOverride
         var failed = 0
         for folder in targets {
             print(folder.lastPathComponent)
             do {
                 let startedAt = RecordingFolder.startedAt(of: folder)
                 try runBlocking {
-                    try await PostProcessor(config: config, language: languageOverride,
+                    try await PostProcessor(config: config, language: languageCode,
                                             log: { print("  \($0)") })
                         .process(folder: folder, startedAt: startedAt)
                 }
                 print("done: \(folder.path)")
+                // A language pass writes transcript_XX.md; the summary follows
+                // transcript.md only. Its failure never fails the folder.
+                if config.summarize && languageCode == nil {
+                    do {
+                        try Summarizer(config: config, log: { print("  \($0)") })
+                            .summarize(folder: folder)
+                    } catch {
+                        FileHandle.standardError.write(Data("  summary failed: \(error)\n".utf8))
+                    }
+                }
             } catch {
                 failed += 1
                 FileHandle.standardError.write(Data("  failed: \(error)\n".utf8))
@@ -208,25 +243,46 @@ struct ProcessCommand: ParsableCommand {
             return try RecordingFolder.scanIncomplete(baseDir: config.expandedBaseDir)
                 .filter { $0.standardizedFileURL.path != active }
         }
-        return try folders.map { arg in
-            let url = URL(fileURLWithPath: (arg as NSString).expandingTildeInPath)
-                .standardizedFileURL
-            guard FileManager.default.fileExists(atPath: url.path) else {
-                throw ValidationError("no such folder: \(url.path)")
-            }
-            guard url.path != active else {
-                throw ValidationError("\(url.lastPathComponent) is being recorded right now — stop first")
-            }
-            return url
-        }
+        return try resolveFolderArguments(folders, active: active)
     }
+}
 
-    /// The folder the daemon is recording into, if any. A daemon that isn't
-    /// running means nothing is active, so an unreachable socket is not an error.
-    private func activeFolderPath() -> String? {
-        guard let reply = try? ControlClient.send(.status, socketPath: Paths.socketPath),
-              reply.state == "recording", let folder = reply.folder else { return nil }
-        return URL(fileURLWithPath: folder).standardizedFileURL.path
+struct SummarizeCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "summarize",
+        abstract: "Write an English summary.md for recordings, using claude -p.",
+        discussion: "Sends each transcript to Anthropic. Runs even when \"summarize\" "
+            + "is false in the config, since it was asked for explicitly.")
+
+    @Argument(help: "Recording folders to summarize, even if they already have a summary. Default: every finished recording without one.")
+    var folders: [String] = []
+
+    @Flag(name: .long, help: "With no folders: redo recordings that already have a summary.")
+    var force = false
+
+    func run() throws {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        let config = Config.load()
+        let active = activeFolderPath()
+        let targets = folders.isEmpty
+            ? try Summarizer.targets(baseDir: config.expandedBaseDir, active: active, force: force)
+            : try resolveFolderArguments(folders, active: active)
+
+        guard !targets.isEmpty else {
+            print("nothing to summarize")
+            return
+        }
+        var failed = 0
+        for folder in targets {
+            print(folder.lastPathComponent)
+            do {
+                try Summarizer(config: config, log: { print("  \($0)") }).summarize(folder: folder)
+            } catch {
+                failed += 1
+                FileHandle.standardError.write(Data("  failed: \(error)\n".utf8))
+            }
+        }
+        if failed > 0 { throw ExitCode.failure }
     }
 }
 struct Install: ParsableCommand {
