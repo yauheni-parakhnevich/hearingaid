@@ -59,6 +59,7 @@ final class DaemonState: @unchecked Sendable {
             do {
                 let folder = try runBlocking { try await s.finish() }
                 session = nil
+                if config.summarize { spawnSummary(folder: folder) }
                 return Reply(ok: true, state: "idle", message: "saved: \(folder.path)")
             } catch {
                 session = nil
@@ -75,6 +76,29 @@ final class DaemonState: @unchecked Sendable {
         }
     }
 
+    /// Starts `hearingaid summarize <folder>` and does not wait for it: an Opus
+    /// summary takes minutes, and holding the lock that long would block the
+    /// next `start`. Output joins the daemon's log. A failure here is logged,
+    /// never surfaced — the recording is already safe on disk.
+    private func spawnSummary(folder: URL) {
+        let exe = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
+        let logURL = LaunchAgent.logURL
+        if !FileManager.default.fileExists(atPath: logURL.path) {
+            FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        }
+        do {
+            let log = try FileHandle(forWritingTo: logURL)
+            log.seekToEndOfFile()
+            let p = Process()
+            p.executableURL = exe
+            p.arguments = ["summarize", folder.path]
+            p.standardOutput = log
+            p.standardError = log
+            try p.run()
+        } catch {
+            FileHandle.standardError.write(Data("summary spawn failed: \(error)\n".utf8))
+        }
+    }
 }
 
 /// Box to carry the result out of the `Task` across the semaphore hand-off.
