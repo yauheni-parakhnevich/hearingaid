@@ -112,4 +112,63 @@ public struct Summarizer {
         self.config = config
         self.log = log
     }
+
+    /// Writes `summary.md` for `folder`, or throws. Never writes a partial
+    /// file: the summary lands atomically only after `claude` succeeded, so a
+    /// failed folder is simply picked up again by the next `summarize`.
+    public func summarize(folder: URL) throws {
+        let fm = FileManager.default
+        let transcript = folder.appendingPathComponent("transcript.md")
+        guard fm.fileExists(atPath: transcript.path) else {
+            throw SummarizerError.noTranscript(folder.path)
+        }
+
+        // An empty working directory: `--setting-sources project` then finds no
+        // project settings, so nothing but our flags shapes the run.
+        let work = fm.temporaryDirectory
+            .appendingPathComponent("hearingaid-summary-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: work) }
+        let outURL = work.appendingPathComponent("out.md")
+        let errURL = work.appendingPathComponent("err.log")
+        fm.createFile(atPath: outURL.path, contents: nil)
+        fm.createFile(atPath: errURL.path, contents: nil)
+
+        // Files, not Pipes: a long summary on an undrained Pipe would block
+        // the child, exactly the failure Transcriber documents.
+        let input = try FileHandle(forReadingFrom: transcript)
+        let out = try FileHandle(forWritingTo: outURL)
+        let err = try FileHandle(forWritingTo: errURL)
+        defer { try? input.close(); try? out.close(); try? err.close() }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: config.expandedClaudeBinary)
+        proc.arguments = Summarizer.arguments(model: config.summaryModel)
+        proc.currentDirectoryURL = work
+        proc.standardInput = input
+        proc.standardOutput = out
+        proc.standardError = err
+
+        log("summarizing with \(config.summaryModel)")
+        try proc.run()
+        proc.waitUntilExit()
+
+        func tail(_ url: URL) -> String {
+            let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            return text.split(separator: "\n").suffix(3).joined(separator: " | ")
+        }
+        guard proc.terminationStatus == 0 else {
+            // `claude -p` may report errors such as "Not logged in" on stdout.
+            var message = tail(errURL)
+            if message.isEmpty { message = tail(outURL) }
+            throw SummarizerError.claudeFailed(proc.terminationStatus, message)
+        }
+        let summary = ((try? String(contentsOf: outURL, encoding: .utf8)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !summary.isEmpty else { throw SummarizerError.emptySummary }
+
+        try (summary + "\n").write(to: folder.appendingPathComponent(Summarizer.summaryName),
+                                   atomically: true, encoding: .utf8)
+        log("wrote \(Summarizer.summaryName)")
+    }
 }
