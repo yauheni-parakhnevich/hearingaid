@@ -4,12 +4,15 @@ public enum SummarizerError: Error, CustomStringConvertible {
     case noTranscript(String)
     case claudeFailed(Int32, String)
     case emptySummary
+    case claudeMissing(String)
 
     public var description: String {
         switch self {
         case .noTranscript(let path): return "no transcript.md in \(path)"
         case .claudeFailed(let status, let tail): return "claude exited \(status): \(tail)"
         case .emptySummary: return "claude returned an empty summary"
+        case .claudeMissing(let path):
+            return "no claude executable at \(path) — set \"claudeBinary\" in config.json"
         }
     }
 }
@@ -121,6 +124,9 @@ public struct Summarizer {
         let transcript = folder.appendingPathComponent("transcript.md")
         guard fm.fileExists(atPath: transcript.path) else {
             throw SummarizerError.noTranscript(folder.path)
+        }
+        guard fm.isExecutableFile(atPath: config.expandedClaudeBinary) else {
+            throw SummarizerError.claudeMissing(config.expandedClaudeBinary)
         }
 
         // An empty working directory: `--setting-sources project` then finds no

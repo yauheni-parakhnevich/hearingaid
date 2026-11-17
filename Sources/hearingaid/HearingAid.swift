@@ -82,13 +82,20 @@ final class DaemonState: @unchecked Sendable {
     /// never surfaced — the recording is already safe on disk.
     private func spawnSummary(folder: URL) {
         let exe = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
-        let logURL = LaunchAgent.logURL
-        if !FileManager.default.fileExists(atPath: logURL.path) {
-            FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        // O_APPEND, not FileHandle(forWritingTo:) + seek: launchd appends the
+        // daemon's own output to this file too, and a fixed offset would make
+        // the child overwrite those lines.
+        let fd = open(LaunchAgent.logURL.path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        guard fd >= 0 else {
+            FileHandle.standardError.write(Data("summary spawn failed: cannot open log (errno \(errno))\n".utf8))
+            return
         }
+        let log = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        // The child has its own copy once spawned. Close ours now: Foundation
+        // only releases a Process's handles from a run loop, and this daemon
+        // never runs one, so leaving it would leak an fd on every stop.
+        defer { try? log.close() }
         do {
-            let log = try FileHandle(forWritingTo: logURL)
-            log.seekToEndOfFile()
             let p = Process()
             p.executableURL = exe
             p.arguments = ["summarize", folder.path]
