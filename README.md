@@ -5,7 +5,9 @@ and the system audio output as two separate tracks, transcribes both locally
 with [whisper.cpp](https://github.com/ggerganov/whisper.cpp), and merges them
 into a single speaker-labelled markdown transcript.
 
-Nothing leaves the machine — capture, transcription and merging all run locally.
+Capture, transcription and merging run locally. The one exception is the
+meeting summary: each transcript is sent to Anthropic through `claude -p` to
+write `summary.md`. Set `"summarize": false` to keep everything on the machine.
 
 ## How it works
 
@@ -74,6 +76,7 @@ hearingaid start                 # begin recording
 hearingaid start --mic-only      # microphone only, for in-person meetings
 hearingaid status                # "recording 143s" or "idle"
 hearingaid stop                  # stop, transcribe, merge, archive
+hearingaid summarize             # summaries for every recording that lacks one
 hearingaid uninstall             # remove the launchd agent
 ```
 
@@ -88,6 +91,26 @@ labels:
 
 `stop` blocks until the transcript is written — whisper takes minutes on a long
 meeting.
+
+### Summaries
+
+After `stop`, the daemon starts `hearingaid summarize <folder>` in the
+background and returns immediately; the summary appears a few minutes later
+and its progress goes to `~/Library/Logs/hearingaid.log`. `process` summarizes
+each folder it finishes (except `--language` passes).
+
+`summary.md` is an English meeting note — executive summary, topics, decisions,
+an action-item table, risks and open questions — whatever language the meeting
+was in. It is written by `claude -p` with no tools, no MCP servers and none of
+your own Claude Code hooks or plugins.
+
+```sh
+hearingaid summarize                         # every finished recording without a summary
+hearingaid summarize --force                 # redo all of them
+hearingaid summarize ~/Recordings/2026-09-04_14-04-30
+```
+
+A failed summary leaves no `summary.md`, so a later bare `summarize` retries it.
 
 ### Recovering unfinished recordings
 
@@ -135,6 +158,7 @@ than replacing it. Needs explicit folders.
 ├── you.m4a           # microphone, archived
 ├── others.m4a        # system audio, archived
 ├── transcript.md
+├── summary.md        # English meeting note, written by claude -p
 └── meta.json         # start time, model and language actually used
 ```
 
@@ -162,7 +186,10 @@ back to its default, so adding a field never resets the others.
   "whisperModel": "/path/to/whisper.cpp/models/ggml-base.en.bin",
   "multilingualModel": "/path/to/whisper.cpp/models/ggml-large-v3-turbo.bin",
   "language": "auto",
-  "audioFormat": "m4a"
+  "audioFormat": "m4a",
+  "summarize": true,
+  "claudeBinary": "~/.local/bin/claude",
+  "summaryModel": "opus"
 }
 ```
 
