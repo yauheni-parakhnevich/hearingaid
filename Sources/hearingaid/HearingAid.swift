@@ -15,7 +15,13 @@ struct HearingAid: ParsableCommand {
 struct Daemon: ParsableCommand {
     func run() throws {
         let config = Config.load()
-        let state = DaemonState(config: config)
+        // The live stream is best-effort: if audio.sock can't be served,
+        // recording and transcription still work.
+        let broadcaster = AudioBroadcaster(socketPath: Paths.audioSocketPath)
+        do { try broadcaster.start() } catch {
+            FileHandle.standardError.write(Data("live audio disabled: \(error)\n".utf8))
+        }
+        let state = DaemonState(config: config, broadcaster: broadcaster)
         let server = ControlServer(socketPath: Paths.socketPath) { cmd in state.handle(cmd) }
         try server.run()   // blocks forever (launchd keeps it alive)
     }
@@ -25,10 +31,13 @@ struct Daemon: ParsableCommand {
 /// synchronously on stop so the socket reply waits for completion.
 final class DaemonState: @unchecked Sendable {
     private let config: Config
+    private let broadcaster: AudioBroadcaster?
     private var session: RecordingSession?
     private let lock = NSLock()
 
-    init(config: Config) { self.config = config }
+    init(config: Config, broadcaster: AudioBroadcaster? = nil) {
+        self.config = config; self.broadcaster = broadcaster
+    }
 
     func handle(_ cmd: Command) -> Reply {
         lock.lock(); defer { lock.unlock() }
@@ -45,7 +54,8 @@ final class DaemonState: @unchecked Sendable {
                 }
             }
             do {
-                let s = try RecordingSession(config: config, now: Date(), micOnly: micOnly)
+                let s = try RecordingSession(config: config, now: Date(), micOnly: micOnly,
+                                             broadcaster: broadcaster)
                 try s.start()
                 session = s
                 return Reply(ok: true, state: "recording",
