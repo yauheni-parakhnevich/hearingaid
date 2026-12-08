@@ -8,5 +8,6 @@ public enum Paths {
         return base
     }
     public static var socketPath: String { supportDir.appendingPathComponent("hearingaidd.sock").path }
+    public static var audioSocketPath: String { supportDir.appendingPathComponent("audio.sock").path }
     public static var configPath: URL { supportDir.appendingPathComponent("config.json") }
 }

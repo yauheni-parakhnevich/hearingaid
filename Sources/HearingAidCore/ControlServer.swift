@@ -11,25 +11,7 @@ public final class ControlServer: @unchecked Sendable {
     }
 
     public func run() throws {
-        unlink(socketPath)
-        fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        let pathSize = MemoryLayout.size(ofValue: addr.sun_path)
-        _ = withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-            socketPath.withCString { cstr in
-                strncpy(UnsafeMutableRawPointer(ptr).assumingMemoryBound(to: CChar.self),
-                        cstr, pathSize - 1)
-            }
-        }
-        let len = socklen_t(MemoryLayout<sockaddr_un>.size)
-        let bindResult = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, len) }
-        }
-        guard bindResult == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-        guard listen(fd, 4) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        fd = try UnixSocket.listen(path: socketPath)
 
         while true {
             let client = accept(fd, nil, nil)
