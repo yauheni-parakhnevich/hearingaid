@@ -20,7 +20,9 @@ public final class MicCapture: @unchecked Sendable {
     private let restartQueue = DispatchQueue(label: "com.hearingaid.mic.restart")
     private var stopped = false
 
-    public init(url: URL) { self.url = url }
+    private let liveTap: LiveTap?
+
+    public init(url: URL, liveTap: LiveTap? = nil) { self.url = url; self.liveTap = liveTap }
 
     public func start() throws {
         let format = engine.inputNode.outputFormat(forBus: 0)
@@ -39,6 +41,7 @@ public final class MicCapture: @unchecked Sendable {
         let format = input.outputFormat(forBus: 0)
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buf, _ in
             try? self?.writer?.write(buf)
+            self?.liveTap?.feed(buf)
         }
         try engine.start()
     }

@@ -29,7 +29,9 @@ public final class SystemCapture {
     private var currentFormat: AVAudioFormat?
     private let formatLock = NSLock()
 
-    public init(url: URL) { self.url = url }
+    private let liveTap: LiveTap?
+
+    public init(url: URL, liveTap: LiveTap? = nil) { self.url = url; self.liveTap = liveTap }
 
     public func start() throws {
         let tapDesc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
@@ -96,6 +98,9 @@ public final class SystemCapture {
         // The buffer is declared at whatever rate the device runs at right now;
         // the writer converts it onto the file's fixed rate, so a headset
         // flipping HFP<->A2DP mid-recording no longer corrupts the track.
+        // Fed after the writer with the same `buf`, so it carries the
+        // device's current rate too. `feed` only copies when someone listens.
+        let liveTap = self.liveTap
         status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggID, nil) { [weak self] _, inData, _, _, _ in
             guard let self else { return }
             self.formatLock.lock()
@@ -104,6 +109,7 @@ public final class SystemCapture {
             guard let buf = AVAudioPCMBuffer(pcmFormat: liveFormat, bufferListNoCopy: inData, deallocator: nil)
             else { return }
             try? writer.write(buf)
+            liveTap?.feed(buf)
         }
         AudioDeviceStart(aggID, procID)
         startedAt = Date()
