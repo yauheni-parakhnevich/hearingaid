@@ -26,3 +26,30 @@ func controlProtocolTests() {
                "absent folder decodes to nil")
     }
 }
+
+/// A client that gives up before a slow reply must not kill the server with
+/// SIGPIPE (the daemon would die mid-call); the next client is still served.
+func controlServerSigpipeTests() {
+    suite("ControlServer survives a client that hangs up early") {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ctl-\(UUID().uuidString.prefix(8)).sock").path
+        defer { unlink(path) }
+        let server = ControlServer(socketPath: path) { _ in
+            usleep(300_000)        // slow, like stop during post-processing
+            return Reply(ok: true, state: "idle", message: "idle")
+        }
+        Thread.detachNewThread { try? server.run() }
+        var fd: Int32 = -1
+        for _ in 0..<50 {
+            if let c = try? UnixSocket.connect(path: path) { fd = c; break }
+            usleep(20_000)
+        }
+        expect(fd >= 0, "server listening")
+        let cmd = try Wire.encode(Command.status)
+        _ = UnixSocket.writeAll(fd, cmd)
+        close(fd)                  // hang up before the reply
+        usleep(500_000)            // server writes into the closed socket meanwhile
+        let reply = try ControlClient.send(.status, socketPath: path)
+        expectEqual(reply.state, "idle")
+    }
+}

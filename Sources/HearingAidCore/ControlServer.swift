@@ -22,6 +22,9 @@ public final class ControlServer: @unchecked Sendable {
 
     private func handleClient(_ client: Int32) {
         defer { close(client) }
+        // A client may give up before a slow command (stop) replies; writing to
+        // the closed socket must return EPIPE, not kill the daemon.
+        UnixSocket.disableSigpipe(client)
         var buf = [UInt8](repeating: 0, count: 4096)
         let n = read(client, &buf, buf.count)
         guard n > 0 else { return }
