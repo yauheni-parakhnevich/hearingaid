@@ -247,3 +247,13 @@ Notable pieces in `HearingAidCore`:
 - One recording at a time. `start` while recording is rejected.
 - Speaker labels are per-track, not per-person: everyone on the far end of the
   call is `Others`. A mic-only recording has no labels at all.
+
+## License
+
+Copyright 2026 Yauheni Parakhnevich
+
+Licensed under the [Apache License, Version 2.0](LICENSE). Provided "AS IS",
+without warranties or conditions of any kind.
+
+This tool records audio. You are responsible for complying with the recording
+and consent laws that apply where you use it.
