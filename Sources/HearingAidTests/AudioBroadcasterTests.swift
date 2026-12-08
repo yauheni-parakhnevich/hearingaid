@@ -1,0 +1,57 @@
+import Foundation
+import HearingAidCore
+
+/// Reads until `count` items arrived or `timeout` passed.
+func readLiveItems(_ fd: Int32, count: Int, timeout: TimeInterval = 2) throws -> [LiveFrameDecoder.Item] {
+    var decoder = LiveFrameDecoder()
+    var items: [LiveFrameDecoder.Item] = []
+    let deadline = Date().addingTimeInterval(timeout)
+    var buf = [UInt8](repeating: 0, count: 65536)
+    while items.count < count, Date() < deadline {
+        var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        guard poll(&pfd, 1, 100) > 0 else { continue }
+        let n = read(fd, &buf, buf.count)
+        if n <= 0 { break }
+        items += try decoder.feed(Data(buf[0..<n]))
+    }
+    return items
+}
+
+func audioBroadcasterTests() {
+    suite("AudioBroadcaster") {
+        // Short path: sockaddr_un.sun_path is 104 bytes.
+        let path = NSTemporaryDirectory() + "hab-\(getpid()).sock"
+        let b = AudioBroadcaster(socketPath: path)
+        try b.start()
+        defer { b.stop() }
+        expect(!b.hasSubscribers, "no subscribers yet")
+
+        // Idle connect → state event.
+        let c1 = try UnixSocket.connect(path: path)
+        defer { close(c1) }
+        expectEqual(try readLiveItems(c1, count: 1), [.event(.idle)], "idle subscriber gets state")
+        expect(b.hasSubscribers, "subscriber registered")
+
+        // Started + audio reach the subscriber in order.
+        let started = LiveEvent.started(folder: "/r/x", micOnly: false, startedAt: Date())
+        b.publish(event: started)
+        b.publish(track: .others, pcm: Data([1, 2, 3, 4]))
+        expectEqual(try readLiveItems(c1, count: 2), [.event(started), .audio(.others, Data([1, 2, 3, 4]))])
+
+        // A late subscriber is told a recording is in progress.
+        let c2 = try UnixSocket.connect(path: path)
+        expectEqual(try readLiveItems(c2, count: 1), [.event(started)], "late subscriber gets started")
+
+        // A subscriber that goes away is dropped without crashing the server.
+        close(c2)
+        for _ in 0..<20 { b.publish(track: .you, pcm: Data(repeating: 0, count: 3200)); usleep(10_000) }
+        b.publish(track: .you, pcm: Data([0, 0]))
+        expectEqual(b.subscriberCount, 1, "closed subscriber removed")
+
+        // Stopped returns the replay state to idle.
+        b.publish(event: .stopped(folder: "/r/x"))
+        let c3 = try UnixSocket.connect(path: path)
+        defer { close(c3) }
+        expectEqual(try readLiveItems(c3, count: 1), [.event(.idle)], "after stop, new subscriber sees idle")
+    }
+}
