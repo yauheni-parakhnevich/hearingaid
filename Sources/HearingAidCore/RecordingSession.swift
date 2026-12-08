@@ -47,7 +47,11 @@ public final class RecordingSession {
         let mic = MicCapture(url: micWav, liveTap: micTap)
         let sys = sysWav.map { SystemCapture(url: $0, liveTap: sysTap) }
         try sys?.start()     // start tap first (slower to spin up)
-        try mic.start()
+        do { try mic.start() } catch {
+            // Don't leak the running IOProc and aggregate device.
+            sys?.stop()
+            throw error
+        }
         self.mic = mic; self.sys = sys
         self.micTap = micTap; self.sysTap = sysTap
         isRecording = true
