@@ -139,4 +139,31 @@ func liveTapTests() {
             expect(false, "first item is audio")
         }
     }
+
+    suite("LiveTap flush") {
+        let path = NSTemporaryDirectory() + "hltf-\(getpid()).sock"
+        let b = AudioBroadcaster(socketPath: path)
+        try b.start()
+        defer { b.stop() }
+        let tap = LiveTap(track: .others, broadcaster: b)
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000,
+                                   channels: 1, interleaved: false)!
+        let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800)!
+        buf.frameLength = 4800
+        for i in 0..<4800 { buf.floatChannelData![0][i] = sinf(Float(i) * 0.0575) * 0.5 }
+
+        let c = try UnixSocket.connect(path: path)
+        defer { close(c) }
+        _ = try readLiveItems(c, count: 1)               // idle state event
+        for _ in 0..<20 { tap.feed(buf) }
+        tap.flush()
+        let stopped = LiveEvent.stopped(folder: "/r/x")
+        b.publish(event: stopped)
+        // Read everything that arrives; the event must come after all audio.
+        let items = try readLiveItems(c, count: 1000, timeout: 0.5)
+        let audio = items.filter { if case .audio = $0 { return true }; return false }
+        expect(audio.count >= 15, "flushed audio reaches the subscriber — got \(audio.count)")
+        expectEqual(items.last, .event(stopped), "stopped is the last item, after all audio")
+        expectEqual(items.filter { $0 == .event(stopped) }.count, 1, "stopped sent once")
+    }
 }

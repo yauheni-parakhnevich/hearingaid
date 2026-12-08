@@ -31,6 +31,11 @@ public final class LiveTap: @unchecked Sendable {
         }
     }
 
+    /// Waits until every buffer fed so far has been converted and published,
+    /// so an event published next (`stopped`) follows all of this track's audio.
+    /// Call only after capture has stopped feeding.
+    public func flush() { queue.sync {} }
+
     static func copy(_ b: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
         guard b.frameLength > 0,
               let c = AVAudioPCMBuffer(pcmFormat: b.format, frameCapacity: b.frameLength) else { return nil }

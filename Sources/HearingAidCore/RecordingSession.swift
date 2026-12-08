@@ -18,6 +18,8 @@ public final class RecordingSession {
     private let broadcaster: AudioBroadcaster?
     private var mic: MicCapture?
     private var sys: SystemCapture?
+    private var micTap: LiveTap?
+    private var sysTap: LiveTap?
     public private(set) var isRecording = false
 
     public init(config: Config, now: Date, micOnly: Bool = false,
@@ -47,6 +49,7 @@ public final class RecordingSession {
         try sys?.start()     // start tap first (slower to spin up)
         try mic.start()
         self.mic = mic; self.sys = sys
+        self.micTap = micTap; self.sysTap = sysTap
         isRecording = true
         broadcaster?.publish(event: .started(folder: folder.path, micOnly: micOnly, startedAt: startedAt))
     }
@@ -57,6 +60,9 @@ public final class RecordingSession {
     public func finish() async throws -> URL {
         mic?.stop(); sys?.stop()
         isRecording = false
+        // Buffers already handed to the taps are still converting; let them
+        // out before `stopped` so no audio follows it.
+        micTap?.flush(); sysTap?.flush()
         broadcaster?.publish(event: .stopped(folder: folder.path))
         try await PostProcessor(config: config).process(folder: folder, startedAt: startedAt)
         return folder
