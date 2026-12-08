@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-08-live-audio-stream-design.md`
 
+**Execution notes:** plan code has not been compiled. Fix compile errors freely. When a test fails, check the expectation before changing the implementation. Never run `start`/`stop`/`install` while `hearingaid status` says `recording`.
+
 **Branch:** before Task 1, run `git checkout -b live-audio-stream` (the repo is on `master`).
 
 ---
@@ -1059,6 +1061,8 @@ for name, (n, sq) in stats.items():
 ```
 
 `chmod +x scripts/live-probe.py`.
+
+- [ ] **Step 1b: Make sure no real recording is running.** Run `hearingaid status` (or `dist/hearingaid.app/Contents/MacOS/hearingaid status`). If it says `recording`, a real call may be in progress: **stop and ask the user**. Reinstalling restarts the daemon and would cut that recording short.
 
 - [ ] **Step 2: Rebuild and reinstall the daemon.**
 
