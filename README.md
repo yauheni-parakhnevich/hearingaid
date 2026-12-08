@@ -112,6 +112,19 @@ hearingaid summarize ~/Recordings/2026-09-04_14-04-30
 
 A failed summary leaves no `summary.md`, so a later bare `summarize` retries it.
 
+### Live audio stream
+
+While the daemon runs it also serves `~/Library/Application Support/hearingaid/audio.sock`,
+a read-only stream of the audio being recorded, for live tools such as
+teleprompter. Frames are `track:UInt8 length:UInt32(BE) payload`: tracks
+0/1/2 (`you`/`others`/`room`) carry PCM s16le 16 kHz mono, and track 255 carries
+JSON events — `state` (sent on connect when idle; a client connecting
+mid-recording gets the `started` event instead), `started` (folder, micOnly,
+startedAt) and `stopped`, sent when capture ends, before transcription. A slow
+subscriber loses its oldest audio rather than slowing capture. Nothing is
+converted while no one is subscribed. `scripts/live-probe.py` prints what is
+arriving.
+
 ### Recovering unfinished recordings
 
 If the daemon is killed mid-recording (crash, logout, reboot) or dies during
@@ -223,6 +236,7 @@ Notable pieces in `HearingAidCore`:
   wall-clock time is the ground truth used to patch the header
 - `WavRepair` — restores the size fields of a wav whose writer was never closed
 - `PostProcessor` — the whole post-capture pipeline, re-runnable end to end
+- `AudioBroadcaster` / `LiveTap` — the live stream on `audio.sock`
 
 ## Known limitations
 
