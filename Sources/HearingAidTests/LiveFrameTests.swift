@@ -27,6 +27,10 @@ func liveFrameTests() {
         // Event JSON omits absent fields and uses ISO-8601 with fractional seconds.
         let json = String(decoding: try LiveFrame.encodeEvent(.idle).dropFirst(5), as: UTF8.self)
         expectEqual(json, #"{"event":"state","recording":false}"#)
+        // Field names are the client contract.
+        let startedJSON = String(decoding: try LiveFrame.encodeEvent(started).dropFirst(5), as: UTF8.self)
+        expectEqual(startedJSON,
+                    #"{"event":"started","folder":"/r/2026-12-08_10-00-00","micOnly":false,"startedAt":"2027-01-15T08:00:00.000Z"}"#)
         expect(started.startedAt?.hasPrefix("2027-01-15T") == true,
                "startedAt is ISO-8601 — got \(started.startedAt ?? "nil")")
         expect(started.startedAt?.contains(".") == true, "fractional seconds present")

@@ -63,7 +63,7 @@ public enum LiveFrame {
 
     public static func encodeEvent(_ event: LiveEvent) throws -> Data {
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return encode(track: eventTrack, payload: try encoder.encode(event))
     }
 }
