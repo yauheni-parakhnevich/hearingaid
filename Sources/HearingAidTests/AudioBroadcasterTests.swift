@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import HearingAidCore
 
@@ -53,5 +54,36 @@ func audioBroadcasterTests() {
         let c3 = try UnixSocket.connect(path: path)
         defer { close(c3) }
         expectEqual(try readLiveItems(c3, count: 1), [.event(.idle)], "after stop, new subscriber sees idle")
+    }
+}
+
+func liveTapTests() {
+    suite("LiveTap") {
+        let path = NSTemporaryDirectory() + "hlt-\(getpid()).sock"
+        let b = AudioBroadcaster(socketPath: path)
+        try b.start()
+        defer { b.stop() }
+        let tap = LiveTap(track: .you, broadcaster: b)
+
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000,
+                                   channels: 1, interleaved: false)!
+        let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800)!
+        buf.frameLength = 4800
+        for i in 0..<4800 { buf.floatChannelData![0][i] = sinf(Float(i) * 0.0575) * 0.5 }
+
+        tap.feed(buf)          // no subscriber: nothing to do, must not crash
+
+        let c = try UnixSocket.connect(path: path)
+        defer { close(c) }
+        _ = try readLiveItems(c, count: 1)               // idle state event
+        for _ in 0..<3 { tap.feed(buf) }
+        let items = try readLiveItems(c, count: 2)
+        expect(items.count >= 2, "converted audio reaches the subscriber — got \(items.count)")
+        if case .audio(let track, let pcm) = items.first {
+            expectEqual(track, .you)
+            expect(pcm.count > 1000, "0.1 s at 16 kHz s16 ≈ 3200 bytes — got \(pcm.count)")
+        } else {
+            expect(false, "first item is audio")
+        }
     }
 }
