@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Serves live audio on a Unix socket (`audio.sock`). Independent of the
 /// control socket, which `stop` holds for minutes. Publishing never blocks:
@@ -10,8 +11,13 @@ public final class AudioBroadcaster: @unchecked Sendable {
     private let socketPath: String
     private let lock = NSLock()
     private var subscribers: [Subscriber] = []
-    /// Replayed to each new subscriber: `idle`, or the `started` event in force.
-    private var current: LiveEvent = .idle
+    private static let idleFrame = (try? LiveFrame.encodeEvent(.idle)) ?? Data()
+    /// Replayed to each new subscriber: encoded `idle`, or the `started` event
+    /// in force. Guarded by `lock`.
+    private var currentFrame = AudioBroadcaster.idleFrame
+    /// Mirrors `!subscribers.isEmpty` (updated while holding `lock`) so the
+    /// real-time capture thread can check it without the broadcaster lock.
+    private let anySubscribers = OSAllocatedUnfairLock(initialState: false)
     private var listenFD: Int32 = -1
     private var running = false
 
@@ -42,19 +48,32 @@ public final class AudioBroadcaster: @unchecked Sendable {
     /// Stops accepting, closes the listening socket and every subscriber. Used
     /// by tests; the daemon keeps the broadcaster for its whole life.
     public func stop() {
-        lock.lock(); running = false; lock.unlock()
+        lock.lock()
+        running = false
+        let subs = subscribers
+        subscribers = []
+        syncSubscriberFlag()
+        lock.unlock()
         if listenFD >= 0 { Darwin.close(listenFD); listenFD = -1 }
         unlink(socketPath)
-        lock.lock(); let subs = subscribers; subscribers = []; lock.unlock()
         subs.forEach { $0.close() }
     }
 
-    public var hasSubscribers: Bool { subscriberCount > 0 }
+    /// Cheap enough for the real-time capture thread: one unfair lock, no
+    /// pruning. A closed subscriber is pruned on the next publish.
+    public var hasSubscribers: Bool { anySubscribers.withLock { $0 } }
 
     public var subscriberCount: Int {
         lock.lock(); defer { lock.unlock() }
         subscribers.removeAll { $0.isClosed }
+        syncSubscriberFlag()
         return subscribers.count
+    }
+
+    /// Call while holding `lock`.
+    private func syncSubscriberFlag() {
+        let any = !subscribers.isEmpty
+        anySubscribers.withLock { $0 = any }
     }
 
     public func publish(track: LiveTrack, pcm: Data) {
@@ -64,24 +83,35 @@ public final class AudioBroadcaster: @unchecked Sendable {
 
     public func publish(event: LiveEvent) {
         guard let frame = try? LiveFrame.encodeEvent(event) else { return }
-        lock.lock()
-        current = event.event == "started" ? event : .idle
-        lock.unlock()
-        broadcast(frame, isAudio: false)
+        // Replay state and delivery change together, so a subscriber joining
+        // concurrently sees either the old state plus this event, or the new state.
+        lock.lock(); defer { lock.unlock() }
+        currentFrame = event.event == "started" ? frame : Self.idleFrame
+        enqueueLocked(frame, isAudio: false)
     }
 
     private func broadcast(_ frame: Data, isAudio: Bool) {
         lock.lock(); defer { lock.unlock() }
+        enqueueLocked(frame, isAudio: isAudio)
+    }
+
+    /// Call while holding `lock`.
+    private func enqueueLocked(_ frame: Data, isAudio: Bool) {
         subscribers.removeAll { !$0.enqueue(frame, isAudio: isAudio) }
+        syncSubscriberFlag()
     }
 
     private func add(_ fd: Int32) {
         UnixSocket.disableSigpipe(fd)
         let sub = Subscriber(fd: fd, maxAudioBytes: Self.maxQueuedAudioBytes)
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        // Accepted just as stop() ran: don't keep a subscriber nobody will close.
+        guard running else { lock.unlock(); sub.close(); return }
         // Enqueue the replay under the lock so no publish can slip in before it.
-        if let frame = try? LiveFrame.encodeEvent(current) { _ = sub.enqueue(frame, isAudio: false) }
+        _ = sub.enqueue(currentFrame, isAudio: false)
         subscribers.append(sub)
+        syncSubscriberFlag()
+        lock.unlock()
     }
 }
 
@@ -116,8 +146,10 @@ final class Subscriber: @unchecked Sendable {
         guard !closed else { cond.unlock(); return }
         closed = true
         cond.signal()
-        cond.unlock()
+        // Before unlocking: once the writer sees `closed` it closes the fd,
+        // and the number could be reused.
         shutdown(fd, SHUT_RDWR)
+        cond.unlock()
     }
 
     private func drain() {

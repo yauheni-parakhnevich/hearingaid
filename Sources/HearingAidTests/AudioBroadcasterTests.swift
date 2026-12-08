@@ -55,6 +55,59 @@ func audioBroadcasterTests() {
         defer { close(c3) }
         expectEqual(try readLiveItems(c3, count: 1), [.event(.idle)], "after stop, new subscriber sees idle")
     }
+
+    suite("AudioBroadcaster stop") {
+        let path = NSTemporaryDirectory() + "habs-\(getpid()).sock"
+        let b = AudioBroadcaster(socketPath: path)
+        try b.start()
+        let c = try UnixSocket.connect(path: path)
+        defer { close(c) }
+        expectEqual(try readLiveItems(c, count: 1), [.event(.idle)])
+        b.stop()
+        expect(!b.hasSubscribers, "no subscribers after stop")
+        // The server side is shut down: the client reads EOF within the timeout.
+        var pfd = pollfd(fd: c, events: Int16(POLLIN), revents: 0)
+        var buf = [UInt8](repeating: 0, count: 64)
+        let ready = poll(&pfd, 1, 2000)
+        expect(ready > 0 && read(c, &buf, buf.count) == 0, "existing client reads EOF after stop")
+    }
+
+    suite("AudioBroadcaster slow subscriber") {
+        let path = NSTemporaryDirectory() + "habw-\(getpid()).sock"
+        let b = AudioBroadcaster(socketPath: path)
+        try b.start()
+        defer { b.stop() }
+        let c = try UnixSocket.connect(path: path)
+        defer { close(c) }
+        expectEqual(try readLiveItems(c, count: 1), [.event(.idle)])
+        // Far more audio than the queue and socket buffers hold, unread.
+        let chunk = Data(repeating: 0, count: 3200)
+        let total = 2_000_000
+        for _ in 0..<(total / chunk.count) { b.publish(track: .you, pcm: chunk) }
+        let started = LiveEvent.started(folder: "/r/slow", micOnly: true, startedAt: Date())
+        b.publish(event: started)
+        // Drain until the event shows up; audio is dropped, events never are.
+        var decoder = LiveFrameDecoder()
+        var audioBytes = 0
+        var sawEvent = false
+        let deadline = Date().addingTimeInterval(5)
+        var rbuf = [UInt8](repeating: 0, count: 65536)
+        while !sawEvent, Date() < deadline {
+            var pfd = pollfd(fd: c, events: Int16(POLLIN), revents: 0)
+            guard poll(&pfd, 1, 100) > 0 else { continue }
+            let n = read(c, &rbuf, rbuf.count)
+            if n <= 0 { break }
+            for item in try decoder.feed(Data(rbuf[0..<n])) {
+                switch item {
+                case .event(let e): sawEvent = sawEvent || e == started
+                case .audio(_, let pcm): audioBytes += pcm.count
+                }
+            }
+        }
+        expect(sawEvent, "slow subscriber still receives the event")
+        expect(audioBytes < total, "audio was dropped for the slow subscriber — got \(audioBytes) of \(total)")
+        expectEqual(b.subscriberCount, 1, "slow subscriber is kept")
+    }
 }
 
 func liveTapTests() {
