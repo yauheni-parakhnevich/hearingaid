@@ -144,7 +144,7 @@ public struct PostProcessor {
     }
 
     /// The config a detection result calls for. English — or no confident
-    /// answer — keeps the fast `.en` model; anything else gets the
+    /// answer — keeps `whisperModel`; anything else gets the
     /// multilingual model in that language, exactly as a `--language` override.
     public static func detectedConfig(_ config: Config,
                                       detected: LanguageDetector.Detection?) -> Config {

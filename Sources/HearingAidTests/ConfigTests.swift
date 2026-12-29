@@ -6,7 +6,8 @@ func configTests() {
         let c = Config.default
         expectEqual(c.language, "auto")
         expectEqual(c.audioFormat, "m4a")
-        expect(c.whisperModel.hasSuffix("ggml-base.en.bin"), "model default")
+        expect(c.whisperModel.hasSuffix("ggml-large-v3-turbo.bin"), "model default")
+        expect(c.vadModel.hasSuffix("ggml-silero-v6.2.0.bin"), "VAD model default")
         expectEqual(c.baseDir, "~/Recordings")
 
         var t = Config.default
@@ -36,11 +37,34 @@ func configTests() {
         expectEqual(c.language, "en", "existing settings survive")
         expectEqual(c.multilingualModel, Config.default.multilingualModel,
                     "missing key falls back to the default")
+        expectEqual(c.whisperModel, "/opt/whisper/ggml-base.en.bin", "chosen model survives")
+        expectEqual(c.vadModel, Config.default.vadModel, "missing VAD key falls back too")
 
         expect(Config.default.multilingualModel.hasSuffix("ggml-large-v3-turbo.bin"),
                "multilingual default is the turbo model, got \(Config.default.multilingualModel)")
         expect(!Config.default.multilingualModel.contains(".en."),
                "multilingual default must not be an English-only model")
+    }
+
+    suite("Transcriber arguments") {
+        let wav = URL(fileURLWithPath: "/tmp/a.wav"), out = URL(fileURLWithPath: "/tmp/a")
+        var c = Config.default
+        c.whisperModel = "/m/turbo.bin"
+        c.language = "en"
+
+        // Any file that exists will do: only its presence is checked.
+        c.vadModel = CommandLine.arguments[0]
+        expectEqual(Transcriber(config: c).arguments(wav16k: wav, outBase: out),
+                    ["-m", "/m/turbo.bin", "-l", "en", "-oj", "-of", "/tmp/a", "-f", "/tmp/a.wav",
+                     "--vad", "-vm", CommandLine.arguments[0]], "VAD on when its model exists")
+
+        let plain = ["-m", "/m/turbo.bin", "-l", "en", "-oj", "-of", "/tmp/a", "-f", "/tmp/a.wav"]
+        c.vadModel = "/nonexistent/silero.bin"
+        expectEqual(Transcriber(config: c).arguments(wav16k: wav, outBase: out), plain,
+                    "missing VAD model must not fail the transcription")
+        c.vadModel = ""
+        expectEqual(Transcriber(config: c).arguments(wav16k: wav, outBase: out), plain,
+                    "empty string turns VAD off")
     }
 
     suite("Config summary keys") {
