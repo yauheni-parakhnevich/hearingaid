@@ -5,6 +5,8 @@ public struct Config: Codable, Equatable, Sendable {
     public var whisperBinary: String
     public var whisperModel: String
     public var multilingualModel: String
+    /// Silero VAD model that keeps silence away from whisper; empty turns it off.
+    public var vadModel: String
     public var language: String
     public var audioFormat: String
     /// Write an English `summary.md` with `claude -p` after each recording.
@@ -16,7 +18,7 @@ public struct Config: Codable, Equatable, Sendable {
     public static let `default` = Config(
         baseDir: "~/Recordings",
         whisperBinary: "/Users/Yauheni_Parakhnevich/Workspace/whisper.cpp/build/bin/whisper-cli",
-        whisperModel: "/Users/Yauheni_Parakhnevich/Workspace/whisper.cpp/models/ggml-base.en.bin",
+        whisperModel: "/Users/Yauheni_Parakhnevich/Workspace/whisper.cpp/models/ggml-large-v3-turbo.bin",
         multilingualModel: "/Users/Yauheni_Parakhnevich/Workspace/whisper.cpp/models/ggml-large-v3-turbo.bin",
         language: "auto",
         audioFormat: "m4a",
@@ -39,6 +41,7 @@ public struct Config: Codable, Equatable, Sendable {
         whisperBinary = try value(.whisperBinary, d.whisperBinary)
         whisperModel = try value(.whisperModel, d.whisperModel)
         multilingualModel = try value(.multilingualModel, d.multilingualModel)
+        vadModel = try value(.vadModel, d.vadModel)
         language = try value(.language, d.language)
         audioFormat = try value(.audioFormat, d.audioFormat)
         summarize = try c.decodeIfPresent(Bool.self, forKey: .summarize) ?? d.summarize
@@ -49,7 +52,8 @@ public struct Config: Codable, Equatable, Sendable {
     public init(baseDir: String, whisperBinary: String, whisperModel: String,
                 multilingualModel: String, language: String, audioFormat: String,
                 summarize: Bool = true, claudeBinary: String = "~/.local/bin/claude",
-                summaryModel: String = "opus") {
+                summaryModel: String = "opus",
+                vadModel: String = "/Users/Yauheni_Parakhnevich/Workspace/whisper.cpp/models/ggml-silero-v6.2.0.bin") {
         self.baseDir = baseDir
         self.whisperBinary = whisperBinary
         self.whisperModel = whisperModel
@@ -59,6 +63,7 @@ public struct Config: Codable, Equatable, Sendable {
         self.summarize = summarize
         self.claudeBinary = claudeBinary
         self.summaryModel = summaryModel
+        self.vadModel = vadModel
     }
 
     public var expandedBaseDir: URL {

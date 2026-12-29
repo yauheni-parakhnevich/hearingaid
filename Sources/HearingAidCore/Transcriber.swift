@@ -6,18 +6,30 @@ public struct Transcriber {
     let config: Config
     public init(config: Config) { self.config = config }
 
-    /// Runs whisper-cli on a 16 kHz wav; returns parsed segments.
-    /// `outBase` is the JSON output path prefix (whisper appends ".json").
-    public func transcribe(wav16k: URL, outBase: URL) throws -> [Segment] {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: config.whisperBinary)
-        proc.arguments = [
+    /// whisper-cli arguments for one track. Each track is silent while the other
+    /// side talks, and whisper fills silence with invented, looping sentences;
+    /// VAD drops the silence first. Without the VAD model file whisper-cli
+    /// would fail, so then it runs without VAD.
+    public func arguments(wav16k: URL, outBase: URL) -> [String] {
+        var args = [
             "-m", config.whisperModel,
             "-l", config.language,
             "-oj",
             "-of", outBase.path,
             "-f", wav16k.path,
         ]
+        if FileManager.default.fileExists(atPath: config.vadModel) {
+            args += ["--vad", "-vm", config.vadModel]
+        }
+        return args
+    }
+
+    /// Runs whisper-cli on a 16 kHz wav; returns parsed segments.
+    /// `outBase` is the JSON output path prefix (whisper appends ".json").
+    public func transcribe(wav16k: URL, outBase: URL) throws -> [Segment] {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: config.whisperBinary)
+        proc.arguments = arguments(wav16k: wav16k, outBase: outBase)
         // whisper-cli streams every segment to stdout and progress to stderr.
         // A Pipe nobody drains fills its 64 KB buffer and blocks the child
         // forever, so anything past roughly 40 minutes of audio hangs. stdout

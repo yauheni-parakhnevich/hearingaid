@@ -33,11 +33,15 @@ deleted.
 - Swift 6.0 toolchain — Command Line Tools is enough, Xcode is not required
 - whisper.cpp, built, plus at least one model
 
-The default config expects an English-only model (`ggml-base.en.bin`) plus a
-multilingual model (`ggml-large-v3-turbo.bin`), used for language detection,
-non-English recordings, and the `--language` flag. Without the multilingual
-model everything is transcribed as English — an `.en` model silently turns
-other languages into English.
+The default config uses `ggml-large-v3-turbo.bin` for everything: English
+(`whisperModel`), and language detection, other languages and the `--language`
+flag (`multilingualModel`). For faster, rougher English, point `whisperModel`
+at an English-only model such as `ggml-base.en.bin`.
+
+It also expects whisper.cpp's Silero VAD model (`ggml-silero-v6.2.0.bin`,
+`vadModel`), which skips silence. Without that file transcription still runs,
+but whisper tends to invent repeated sentences wherever a track is silent. Set
+`vadModel` to `""` to turn it off.
 
 ## Build and install
 
@@ -196,8 +200,9 @@ back to its default, so adding a field never resets the others.
 {
   "baseDir": "~/Recordings",
   "whisperBinary": "/path/to/whisper.cpp/build/bin/whisper-cli",
-  "whisperModel": "/path/to/whisper.cpp/models/ggml-base.en.bin",
+  "whisperModel": "/path/to/whisper.cpp/models/ggml-large-v3-turbo.bin",
   "multilingualModel": "/path/to/whisper.cpp/models/ggml-large-v3-turbo.bin",
+  "vadModel": "/path/to/whisper.cpp/models/ggml-silero-v6.2.0.bin",
   "language": "auto",
   "audioFormat": "m4a",
   "summarize": true,
